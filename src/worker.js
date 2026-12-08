@@ -345,6 +345,26 @@ ${usdz ? `<a class="q" rel="ar" href="${h(usdz)}"><img alt="Ava AR-vaade" src="d
   return out;
 }
 
+// ---- tryahouse.com: Try a House homepage ----
+// Served from GitHub Pages (avatarapps/homeview, folder /tryahouse/); one public origin: https://tryahouse.com
+async function handleTryAHouse(request, url) {
+  if (url.hostname !== 'tryahouse.com' || url.protocol === 'http:') {
+    url.hostname = 'tryahouse.com'; url.protocol = 'https:';
+    return Response.redirect(url.toString(), 301);
+  }
+  const isFile = (url.pathname.split('/').pop() || '').includes('.');
+  const upstream = await fetch('https://avatarapps.github.io/homeview/tryahouse' + url.pathname + url.search,
+                               { cf: { cacheTtl: 300, cacheEverything: true } });
+  const out = new Response(upstream.body, upstream);
+  out.headers.set('x-robots-tag', 'noindex, nofollow');   // test phase: keep out of search engines
+  const code = !isFile || /\.(html|js|css|json)$/i.test(url.pathname);
+  out.headers.set('cache-control', code ? 'public, max-age=60' : 'public, max-age=3600');
+  out.headers.set('x-content-type-options', 'nosniff');
+  out.headers.set('referrer-policy', 'strict-origin-when-cross-origin');
+  out.headers.set('strict-transport-security', 'max-age=31536000');
+  return out;
+}
+
 export default {
   async scheduled(event, env, ctx) {
     ctx.waitUntil(dailyMail(env, buildMime).catch((err) => console.error('hv daily', err && err.message)));
@@ -352,6 +372,7 @@ export default {
   async fetch(request, env, ctx) {
     const url = new URL(request.url);
     if (url.hostname === 'homeview.secondsun.ee') return handleHomeviewSite(request, env, url, ctx);
+    if (url.hostname === 'tryahouse.com' || url.hostname === 'www.tryahouse.com') return handleTryAHouse(request, url);
     // One public origin: https://www.secondsun.ee (apex and plain http are permanently redirected).
     if (url.hostname === 'secondsun.ee' || (url.hostname === 'www.secondsun.ee' && url.protocol === 'http:')) {
       url.hostname = 'www.secondsun.ee'; url.protocol = 'https:';
