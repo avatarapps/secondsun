@@ -1,0 +1,335 @@
+// Try a House pipeline on the platform side (tryahouse.com/api/tah/…).
+//
+//  Manufacturer  POST /api/tah/upload           drawings (PDF/IFC) -> job; GET /api/tah/job/:id -> "working" until Eva publishes
+//                GET  /api/tah/model/:id.glb    the published model
+//  GitHub        GET  /api/tah/file/:id/:name   job.json and drawings      (header x-tah-token)
+//                POST /api/tah/done/:id         result.json, model, check pictures
+//                POST /api/tah/read             Anthropic Messages API through our key (the reader's one model call)
+//  Eva           /api/tah/admin/…               queue, files, re-run with a corrected spec, publish
+//
+// Files live in KV (TAHKV, 25 MiB per value), job rows in D1 (HVLOG, table tah_jobs).
+// The pipeline itself runs in GitHub Actions (avatarapps/homeview-ios, .github/workflows/tah-job.yml).
+// Secrets: TAH_PIPE_TOKEN (same value in GitHub), GITHUB_DISPATCH_TOKEN (starts the GitHub job).
+import { EmailMessage } from 'cloudflare:email';
+
+const json = (obj, status = 200) => new Response(JSON.stringify(obj), { status, headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' } });
+const fail = (status, error, message) => json({ ok: false, error, message }, status);
+const clean = (v, max) => String(v == null ? '' : v).replace(/[\u0000-\u001F\u007F]/g, ' ').slice(0, max).trim();
+const EMAIL_RE = /^[^\s@<>"',;]+@[^\s@<>"',;]+\.[^\s@<>"',;]+$/;
+
+const MODELS = new Set(['claude-opus-5-5', 'claude-sonnet-5-5']);
+const MAX_READ_BODY = 20 * 1024 * 1024, MAX_TOKENS = 16000;
+const MAX_FILES = 8, MAX_FILE = 24 * 1024 * 1024, MAX_TOTAL = 60 * 1024 * 1024;
+const PER_IP_DAY = 3, ALL_DAY = 30;              // uploads per address / in total per 24 h (model calls cost money)
+const REPO = 'avatarapps/homeview-ios';
+
+// ---- helpers ------------------------------------------------------------------------------
+function tokenOk(request, env) {
+  const t = request.headers.get('x-tah-token') || '';
+  const k = env.TAH_PIPE_TOKEN || '';
+  if (!k || t.length !== k.length) return false;
+  let d = 0; for (let i = 0; i < k.length; i++) d |= t.charCodeAt(i) ^ k.charCodeAt(i);
+  return d === 0;
+}
+function guard(request, env) {
+  if (!env.TAH_PIPE_TOKEN) return fail(503, 'not_configured', 'TAH_PIPE_TOKEN is not set.');
+  if (!tokenOk(request, env)) return fail(401, 'unauthorized', 'Bad or missing x-tah-token.');
+  return null;
+}
+const newId = () => [...crypto.getRandomValues(new Uint8Array(12))].map(b => 'abcdefghijkmnpqrstuvwxyz23456789'[b % 32]).join('');
+const ID_RE = /^[a-z0-9]{12}$/;
+const safeName = (n) => clean(n, 120).replace(/[\\/]/g, '_').replace(/[^\w.\- ()äöüõÄÖÜÕ]/g, '_') || 'file';
+const extOf = (n) => (n.split('.').pop() || '').toLowerCase();
+
+async function db(env) {
+  await env.HVLOG.exec("CREATE TABLE IF NOT EXISTS tah_jobs (id TEXT PRIMARY KEY, ts INTEGER, updated INTEGER, maker TEXT, house TEXT, email TEXT, note TEXT, gross REAL, files TEXT, status TEXT, reasons TEXT, runs INTEGER DEFAULT 0, ip TEXT)");
+  return env.HVLOG;
+}
+async function ipKey(request) {
+  const ip = request.headers.get('cf-connecting-ip') || 'unknown';
+  const day = new Date().toISOString().slice(0, 10);
+  const h = await crypto.subtle.digest('SHA-256', new TextEncoder().encode('tah|' + day + '|' + ip));
+  return [...new Uint8Array(h)].slice(0, 6).map(b => b.toString(16).padStart(2, '0')).join('');
+}
+async function mailEva(env, buildMime, subject, text) {
+  if (!env.EMAIL || !buildMime) return;
+  try {
+    const raw = buildMime({ from: env.FROM_ADDRESS, fromName: 'Try a House', to: env.TO_ADDRESS, subject, text, attachments: [] });
+    await env.EMAIL.send(new EmailMessage(env.FROM_ADDRESS, env.TO_ADDRESS, raw));
+  } catch (e) { console.error('tah mail', e && e.message); }
+}
+
+async function dispatch(env, id) {
+  if (!env.GITHUB_DISPATCH_TOKEN) return 'GITHUB_DISPATCH_TOKEN is not set';
+  const r = await fetch(`https://api.github.com/repos/${REPO}/dispatches`, {
+    method: 'POST',
+    headers: { authorization: 'Bearer ' + env.GITHUB_DISPATCH_TOKEN, accept: 'application/vnd.github+json', 'user-agent': 'tryahouse-worker', 'content-type': 'application/json' },
+    body: JSON.stringify({ event_type: 'tah-job', client_payload: { id, api: 'https://tryahouse.com/api/tah' } }),
+  });
+  return r.status === 204 ? null : `GitHub ${r.status}: ${(await r.text()).slice(0, 200)}`;
+}
+async function startJob(env, id) {
+  const err = await dispatch(env, id);
+  const d = await db(env);
+  await d.prepare("UPDATE tah_jobs SET status=?, updated=?, runs=runs+1, reasons=? WHERE id=?")
+    .bind(err ? 'failed' : 'working', Date.now(), err ? JSON.stringify(['Töö käivitamine ebaõnnestus: ' + err]) : null, id).run();
+  return err;
+}
+
+// ---- model call through our key -------------------------------------------------------------
+// The reader wants one plain Messages API JSON. Long readings (~2 min) would hit the 100 s proxy limit, so
+// we always stream from Anthropic, send a space every 10 s (JSON ignores leading whitespace) and then the
+// assembled message.
+async function collect(stream) {
+  const reader = stream.getReader(), dec = new TextDecoder();
+  let buf = '', msg = null; const blocks = [];
+  const handle = (ev) => {
+    const t = ev.type;
+    if (t === 'message_start') msg = ev.message;
+    else if (t === 'content_block_start') { const b = Object.assign({}, ev.content_block); if (b.type === 'tool_use' || b.type === 'server_tool_use') { b._json = ''; } blocks[ev.index] = b; }
+    else if (t === 'content_block_delta') {
+      const b = blocks[ev.index], d = ev.delta;
+      if (d.type === 'text_delta') b.text = (b.text || '') + d.text;
+      else if (d.type === 'input_json_delta') b._json += d.partial_json;
+      else if (d.type === 'thinking_delta') b.thinking = (b.thinking || '') + d.thinking;
+      else if (d.type === 'signature_delta') b.signature = d.signature;
+      else if (d.type === 'citations_delta') (b.citations = b.citations || []).push(d.citation);
+    } else if (t === 'content_block_stop') {
+      const b = blocks[ev.index];
+      if (b && b._json !== undefined) { b.input = b._json ? JSON.parse(b._json) : {}; delete b._json; }
+    } else if (t === 'message_delta') {
+      Object.assign(msg, ev.delta || {});
+      msg.usage = Object.assign({}, msg.usage, ev.usage || {});
+    } else if (t === 'error') throw new Error((ev.error && ev.error.message) || 'stream error');
+  };
+  for (;;) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    buf += dec.decode(value, { stream: true });
+    let i;
+    while ((i = buf.indexOf('\n\n')) >= 0) {
+      const chunk = buf.slice(0, i); buf = buf.slice(i + 2);
+      const data = chunk.split('\n').filter(l => l.startsWith('data:')).map(l => l.slice(5).trim()).join('');
+      if (data) handle(JSON.parse(data));
+    }
+  }
+  if (!msg) throw new Error('empty stream');
+  msg.content = blocks.filter(Boolean);
+  return msg;
+}
+
+async function handleRead(request, env) {
+  const g = guard(request, env); if (g) return g;
+  if (request.method !== 'POST') return fail(405, 'method', 'POST only.');
+  if (!env.ANTHROPIC_API_KEY) return fail(503, 'ai_not_configured', 'ANTHROPIC_API_KEY is not set.');
+  if (Number(request.headers.get('content-length') || 0) > MAX_READ_BODY) return fail(413, 'too_large', 'Body over 20 MB.');
+  const raw = await request.arrayBuffer();
+  if (raw.byteLength > MAX_READ_BODY) return fail(413, 'too_large', 'Body over 20 MB.');
+  let body; try { body = JSON.parse(new TextDecoder().decode(raw)); } catch { return fail(400, 'bad_json', 'Body is not JSON.'); }
+  if (!MODELS.has(body.model)) return fail(400, 'model', 'Allowed models: ' + [...MODELS].join(', '));
+  if (!(Number.isInteger(body.max_tokens) && body.max_tokens > 0 && body.max_tokens <= MAX_TOKENS)) return fail(400, 'max_tokens', 'max_tokens 1…' + MAX_TOKENS);
+  const passStream = body.stream === true;
+  body.stream = true;
+  const up = await fetch((env.ANTHROPIC_BASE || 'https://api.anthropic.com') + '/v1/messages', {
+    method: 'POST',
+    headers: { 'x-api-key': env.ANTHROPIC_API_KEY, 'anthropic-version': '2023-06-01', 'content-type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+  if (!up.ok) return new Response(await up.text(), { status: up.status, headers: { 'content-type': 'application/json' } });
+  if (passStream) return new Response(up.body, { headers: { 'content-type': 'text/event-stream', 'cache-control': 'no-store' } });
+  const { readable, writable } = new TransformStream();
+  const w = writable.getWriter(), enc = new TextEncoder();
+  const keep = setInterval(() => { w.write(enc.encode(' ')).catch(() => {}); }, 10000);
+  (async () => {
+    let out;
+    try { out = await collect(up.body); }
+    catch (e) { out = { type: 'error', error: { type: 'proxy_error', message: String(e && e.message || e) } }; }
+    clearInterval(keep);
+    try { await w.write(enc.encode(JSON.stringify(out))); await w.close(); } catch {}
+  })();
+  return new Response(readable, { headers: { 'content-type': 'application/json', 'cache-control': 'no-store' } });
+}
+
+// ---- manufacturer: upload and status ------------------------------------------------------------
+function looksRight(ext, b) {
+  if (ext === 'pdf') return b[0] === 0x25 && b[1] === 0x50 && b[2] === 0x44 && b[3] === 0x46;   // %PDF
+  if (ext === 'ifc') return new TextDecoder().decode(b.subarray(0, 64)).includes('ISO-10303-21');
+  return false;
+}
+
+async function handleUpload(request, env, ctx, buildMime) {
+  if (request.method !== 'POST') return fail(405, 'method', 'POST only.');
+  if (!env.TAHKV) return fail(503, 'not_configured', 'Storage is not configured.');
+  if (Number(request.headers.get('content-length') || 0) > MAX_TOTAL + 1024 * 1024) return fail(413, 'too_large', 'Files are too large (max 60 MB in total).');
+  let form; try { form = await request.formData(); } catch { return fail(400, 'bad_form', 'Could not read the form.'); }
+  const maker = clean(form.get('maker'), 120), house = clean(form.get('house'), 120);
+  const email = clean(form.get('email'), 200), note = clean(form.get('note'), 2000);
+  const gross = parseFloat(String(form.get('gross') || '').replace(',', '.'));
+  if (!maker || !house) return fail(400, 'missing', 'Company and house name are needed.');
+  if (!EMAIL_RE.test(email)) return fail(400, 'email', 'Please check the e-mail address.');
+  if (clean(form.get('website'), 100)) return json({ ok: true, id: newId() });   // honeypot
+  const files = form.getAll('files').filter(f => f && typeof f === 'object' && f.size > 0);
+  if (!files.length) return fail(400, 'no_files', 'Add the drawings (PDF or IFC).');
+  if (files.length > MAX_FILES) return fail(400, 'too_many', `Up to ${MAX_FILES} files.`);
+  let total = 0;
+  const kept = [];
+  for (const f of files) {
+    const name = safeName(f.name), ext = extOf(name);
+    if (!['pdf', 'ifc'].includes(ext)) return fail(400, 'type', `${name}: only PDF or IFC.`);
+    if (f.size > MAX_FILE) return fail(413, 'too_large', `${name}: over 24 MB.`);
+    total += f.size;
+    const bytes = new Uint8Array(await f.arrayBuffer());
+    if (!looksRight(ext, bytes)) return fail(400, 'type', `${name} is not a real ${ext.toUpperCase()} file.`);
+    let n = name, k = 2; while (kept.some(x => x.name === n)) n = name.replace(/(\.\w+)$/, ` (${k++})$1`);
+    kept.push({ name: n, bytes });
+  }
+  if (total > MAX_TOTAL) return fail(413, 'too_large', 'Files are too large (max 60 MB in total).');
+  const d = await db(env), ip = await ipKey(request), since = Date.now() - 864e5;
+  const [mine, all] = await Promise.all([
+    d.prepare('SELECT COUNT(*) n FROM tah_jobs WHERE ip=? AND ts>?').bind(ip, since).first(),
+    d.prepare('SELECT COUNT(*) n FROM tah_jobs WHERE ts>?').bind(since).first(),
+  ]);
+  if ((mine && mine.n >= PER_IP_DAY) || (all && all.n >= ALL_DAY)) return fail(429, 'busy', 'We have many houses in the works today. Please try again tomorrow.');
+  const id = newId();
+  for (const f of kept) await env.TAHKV.put(`job/${id}/in/${f.name}`, f.bytes);
+  const job = { maker, house, files: kept.map(f => f.name) };
+  if (gross > 0 && gross < 5000) job.gross_m2 = gross;
+  if (note) job.note = note;
+  await env.TAHKV.put(`job/${id}/in/job.json`, JSON.stringify(job, null, 1));
+  await d.prepare('INSERT INTO tah_jobs (id, ts, updated, maker, house, email, note, gross, files, status, runs, ip) VALUES (?,?,?,?,?,?,?,?,?,?,0,?)')
+    .bind(id, Date.now(), Date.now(), maker, house, email, note, job.gross_m2 || null, JSON.stringify(kept.map(f => ({ name: f.name, size: f.bytes.length }))), 'queued', ip).run();
+  ctx.waitUntil((async () => {
+    const err = await startJob(env, id);
+    await mailEva(env, buildMime, `Try a House: uus maja – ${maker}, ${house}`,
+      `${maker} laadis üles maja „${house}“ (${kept.length} faili).\nE-post: ${email}\n${note ? 'Märkus: ' + note + '\n' : ''}` +
+      (err ? `\nTöö käivitamine ebaõnnestus: ${err}\n` : '\nTöö käivitus.\n') + `\nJärjekord: https://tryahouse.com/admin/`);
+  })());
+  return json({ ok: true, id });
+}
+
+async function handleStatus(env, id) {
+  if (!ID_RE.test(id)) return fail(404, 'not_found', 'No such job.');
+  const row = await (await db(env)).prepare('SELECT maker, house, status FROM tah_jobs WHERE id=?').bind(id).first();
+  if (!row) return fail(404, 'not_found', 'No such job.');
+  // the manufacturer sees the house only once it is published; everything before that is "working"
+  const ready = row.status === 'published';
+  return json({ ok: true, maker: row.maker, house: row.house, status: ready ? 'ready' : 'working', model: ready ? `/api/tah/model/${id}.glb` : null });
+}
+
+async function handleModel(env, id, request) {
+  if (!ID_RE.test(id)) return new Response('Not found', { status: 404 });
+  const row = await (await db(env)).prepare('SELECT status FROM tah_jobs WHERE id=?').bind(id).first();
+  if (!row || (row.status !== 'published' && !tokenOk(request, env))) return new Response('Not found', { status: 404 });
+  const v = await env.TAHKV.get(`job/${id}/out/model.glb`, 'arrayBuffer');
+  if (!v) return new Response('Not found', { status: 404 });
+  return new Response(v, { headers: { 'content-type': 'model/gltf-binary', 'cache-control': 'public, max-age=300' } });
+}
+
+// ---- GitHub: inputs and results ---------------------------------------------------------------
+async function handleFile(request, env, id, name) {
+  const g = guard(request, env); if (g) return g;
+  if (!ID_RE.test(id)) return fail(404, 'not_found', 'No such job.');
+  const v = await env.TAHKV.get(`job/${id}/in/${name}`, 'arrayBuffer');
+  if (!v) return fail(404, 'not_found', 'No such file.');
+  return new Response(v, { headers: { 'content-type': 'application/octet-stream', 'cache-control': 'no-store' } });
+}
+
+async function handleDone(request, env, ctx, id, buildMime) {
+  const g = guard(request, env); if (g) return g;
+  if (!ID_RE.test(id)) return fail(404, 'not_found', 'No such job.');
+  const d = await db(env);
+  const row = await d.prepare('SELECT maker, house FROM tah_jobs WHERE id=?').bind(id).first();
+  if (!row) return fail(404, 'not_found', 'No such job.');
+  const form = await request.formData();
+  const resText = typeof form.get('result') === 'string' ? form.get('result') : await (form.get('result') || new Blob(['{}'])).text();
+  let res; try { res = JSON.parse(resText); } catch { res = { status: 'review', reasons: ['Torustik ei andnud loetavat tulemust.'] }; }
+  await env.TAHKV.put(`job/${id}/out/result.json`, resText);
+  const model = form.get('model');
+  if (model && typeof model === 'object' && model.size) await env.TAHKV.put(`job/${id}/out/model.glb`, await model.arrayBuffer());
+  const pics = form.getAll('checks').filter(f => f && typeof f === 'object' && f.size);
+  const names = [];
+  for (const p of pics.slice(0, 12)) { const n = safeName(p.name); names.push(n); await env.TAHKV.put(`job/${id}/out/checks/${n}`, await p.arrayBuffer()); }
+  await env.TAHKV.put(`job/${id}/out/checks.json`, JSON.stringify(names));
+  const spec = form.get('spec');
+  if (spec) await env.TAHKV.put(`job/${id}/out/spec.json`, typeof spec === 'string' ? spec : await spec.text());
+  const log = form.get('log');
+  if (log) await env.TAHKV.put(`job/${id}/out/log.txt`, typeof log === 'string' ? log.slice(-200000) : (await log.text()).slice(-200000));
+  const status = res.status === 'ready' && model ? 'ready' : res.status === 'error' ? 'failed' : 'review';
+  const reasons = Array.isArray(res.reasons) ? res.reasons : [];
+  await d.prepare('UPDATE tah_jobs SET status=?, reasons=?, updated=? WHERE id=?').bind(status, JSON.stringify(reasons), Date.now(), id).run();
+  ctx.waitUntil(mailEva(env, buildMime,
+    `Try a House: ${row.maker}, ${row.house} – ${status === 'ready' ? 'valmis, ootab avaldamist' : 'vajab vaatamist'}`,
+    (status === 'ready' ? 'Kõik kontrollid läbisid. Vaata üle ja avalda.\n' : 'Põhjused:\n- ' + (reasons.join('\n- ') || 'tundmatu')) + '\n\nhttps://tryahouse.com/admin/#' + id));
+  return json({ ok: true, status });
+}
+
+// ---- Eva: queue ---------------------------------------------------------------------------------
+async function handleAdmin(request, env, ctx, parts) {
+  const g = guard(request, env); if (g) return g;
+  const d = await db(env);
+  const [what, id, ...rest] = parts;
+  if (what === 'jobs') {
+    const { results } = await d.prepare('SELECT id, ts, updated, maker, house, email, note, gross, files, status, reasons, runs FROM tah_jobs ORDER BY ts DESC LIMIT 200').all();
+    return json({ ok: true, jobs: results.map(r => ({ ...r, files: JSON.parse(r.files || '[]'), reasons: JSON.parse(r.reasons || '[]') })) });
+  }
+  if (!ID_RE.test(id || '')) return fail(404, 'not_found', 'No such job.');
+  if (what === 'job') {
+    const row = await d.prepare('SELECT * FROM tah_jobs WHERE id=?').bind(id).first();
+    if (!row) return fail(404, 'not_found', 'No such job.');
+    const [result, checks, spec, outSpec, model] = await Promise.all([
+      env.TAHKV.get(`job/${id}/out/result.json`, 'json'), env.TAHKV.get(`job/${id}/out/checks.json`, 'json'),
+      env.TAHKV.get(`job/${id}/in/spec.json`, 'json'), env.TAHKV.get(`job/${id}/out/spec.json`, 'json'),
+      env.TAHKV.get(`job/${id}/out/model.glb`, 'stream')]);
+    if (model) model.cancel();
+    return json({ ok: true, job: { ...row, files: JSON.parse(row.files || '[]'), reasons: JSON.parse(row.reasons || '[]') }, result, checks: checks || [], spec: spec || outSpec, specGiven: !!spec, model: !!model });
+  }
+  if (what === 'file') {
+    const key = `job/${id}/${rest.join('/')}`;
+    if (!/^job\/[a-z0-9]{12}\/(in|out)\/[^]+$/.test(key) || key.includes('..')) return fail(400, 'path', 'Bad path.');
+    const v = await env.TAHKV.get(key, 'arrayBuffer');
+    if (!v) return fail(404, 'not_found', 'No such file.');
+    const ext = extOf(key);
+    const type = { pdf: 'application/pdf', png: 'image/png', glb: 'model/gltf-binary', json: 'application/json', txt: 'text/plain; charset=utf-8' }[ext] || 'application/octet-stream';
+    return new Response(v, { headers: { 'content-type': type, 'cache-control': 'no-store' } });
+  }
+  if (request.method !== 'POST') return fail(405, 'method', 'POST only.');
+  if (what === 'rerun') {
+    // optional corrected spec: the pipeline then skips the reader and only builds and checks
+    let body = {}; try { body = await request.json(); } catch {}
+    const job = await env.TAHKV.get(`job/${id}/in/job.json`, 'json');
+    if (!job) return fail(404, 'not_found', 'No such job.');
+    if (body.spec && typeof body.spec === 'object') { await env.TAHKV.put(`job/${id}/in/spec.json`, JSON.stringify(body.spec, null, 1)); job.spec = 'spec.json'; }
+    else if (body.spec === null) { await env.TAHKV.delete(`job/${id}/in/spec.json`); delete job.spec; }
+    await env.TAHKV.put(`job/${id}/in/job.json`, JSON.stringify(job, null, 1));
+    const err = await startJob(env, id);
+    return err ? fail(502, 'dispatch', err) : json({ ok: true });
+  }
+  if (what === 'publish' || what === 'unpublish') {
+    const row = await d.prepare('SELECT status FROM tah_jobs WHERE id=?').bind(id).first();
+    if (!row) return fail(404, 'not_found', 'No such job.');
+    if (what === 'publish' && !(await env.TAHKV.get(`job/${id}/out/model.glb`, 'stream'))) return fail(409, 'no_model', 'No model to publish.');
+    await d.prepare('UPDATE tah_jobs SET status=?, updated=? WHERE id=?').bind(what === 'publish' ? 'published' : 'ready', Date.now(), id).run();
+    return json({ ok: true });
+  }
+  return fail(404, 'not_found', 'Unknown action.');
+}
+
+// ---- router ---------------------------------------------------------------------------------------
+export async function handleTah(request, env, ctx, url, buildMime) {
+  const p = url.pathname.replace(/^\/api\/tah\/?/, '').split('/').filter(Boolean).map(decodeURIComponent);
+  try {
+    switch (p[0]) {
+      case 'read': return await handleRead(request, env);
+      case 'upload': return await handleUpload(request, env, ctx, buildMime);
+      case 'job': return await handleStatus(env, p[1] || '');
+      case 'model': return await handleModel(env, (p[1] || '').replace(/\.glb$/, ''), request);
+      case 'file': return await handleFile(request, env, p[1] || '', p.slice(2).join('/'));
+      case 'done': return await handleDone(request, env, ctx, p[1] || '', buildMime);
+      case 'admin': return await handleAdmin(request, env, ctx, p.slice(1));
+    }
+  } catch (e) {
+    console.error('tah', e && e.stack || e);
+    return fail(500, 'server', 'Something went wrong.');
+  }
+  return fail(404, 'not_found', 'Unknown endpoint.');
+}

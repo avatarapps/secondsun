@@ -1,6 +1,7 @@
 // Second Sun — serves the static site, asks AI follow-up questions and e-mails inquiries (with attachments).
 import { EmailMessage } from 'cloudflare:email';
 import { handleEvent, handleLog, logArPage, evaCookie, dailyMail } from './hvlog.js';
+import { handleTah } from './tah.js';
 
 const json = (obj, status = 200) => new Response(JSON.stringify(obj), { status, headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' } });
 const clean = (v, max) => String(v == null ? '' : v).replace(/\r/g, '').replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F]/g, '').slice(0, max).trim();
@@ -347,11 +348,12 @@ ${usdz ? `<a class="q" rel="ar" href="${h(usdz)}"><img alt="Ava AR-vaade" src="d
 
 // ---- tryahouse.com: Try a House homepage ----
 // Served from GitHub Pages (avatarapps/homeview, folder /tryahouse/); one public origin: https://tryahouse.com
-async function handleTryAHouse(request, url) {
+async function handleTryAHouse(request, env, ctx, url) {
   if (url.hostname !== 'tryahouse.com' || url.protocol === 'http:') {
     url.hostname = 'tryahouse.com'; url.protocol = 'https:';
     return Response.redirect(url.toString(), 301);
   }
+  if (url.pathname.startsWith('/api/tah/')) return handleTah(request, env, ctx, url, buildMime);   // src/tah.js
   const isFile = (url.pathname.split('/').pop() || '').includes('.');
   const upstream = await fetch('https://avatarapps.github.io/homeview/tryahouse' + url.pathname + url.search,
                                { cf: { cacheTtl: 300, cacheEverything: true } });
@@ -372,7 +374,7 @@ export default {
   async fetch(request, env, ctx) {
     const url = new URL(request.url);
     if (url.hostname === 'homeview.secondsun.ee') return handleHomeviewSite(request, env, url, ctx);
-    if (url.hostname === 'tryahouse.com' || url.hostname === 'www.tryahouse.com') return handleTryAHouse(request, url);
+    if (url.hostname === 'tryahouse.com' || url.hostname === 'www.tryahouse.com') return handleTryAHouse(request, env, ctx, url);
     // One public origin: https://www.secondsun.ee (apex and plain http are permanently redirected).
     if (url.hostname === 'secondsun.ee' || (url.hostname === 'www.secondsun.ee' && url.protocol === 'http:')) {
       url.hostname = 'www.secondsun.ee'; url.protocol = 'https:';

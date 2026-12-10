@@ -8,6 +8,8 @@
   "d1_databases": [{ "binding": "HVLOG", "database_name": "homeview-loghomeview-log", "database_id": "83ab56cc-c3a0-4a05-b571-d664aaed1a1d" }],
   // Hommikune kokkuvõttekiri on välja lülitatud (27.11). Tühi loend eemaldab ajastused ka Cloudflare'ist.
   "triggers": { "crons": [] },
+  // Try a House torustik (src/tah.js): üleslaaditud joonised, mudelid ja kontrollpildid.
+  "kv_namespaces": [{ "binding": "TAHKV", "id": "25a4accb4d16485193d41a3cd081bfe5" }],
   // Rämpspäringute kaitse: päringuid IP kohta minutis.
   "ratelimits": [
     { "name": "RL_SEND", "namespace_id": "1101", "simple": { "limit": 4, "period": 60 } },
@@ -23,5 +25,6 @@
     "HV_TEAM_ID": "57BY6HBJQN"
   }
   // HV_LOG_TOKEN (avamiste logi lugemise võti, /api/hv-log?t=…) on samuti salajane väärtus.
+  // TAH_PIPE_TOKEN (torustiku ja töölaua võti, sama väärtus GitHubi saladuses) ja GITHUB_DISPATCH_TOKEN (GitHubi võti, homeview-ios Contents: write) on salajased väärtused.
   // ANTHROPIC_API_KEY on salajane väärtus (Cloudflare → Worker → Settings → Variables and Secrets), mitte siin.
 }
