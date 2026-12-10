@@ -70,10 +70,20 @@ const ID_RE = /^[a-z0-9]{12}$/;
 const safeName = (n) => clean(n, 120).replace(/[\\/]/g, '_').replace(/[^\w.\- ()äöüõÄÖÜÕ]/g, '_') || 'file';
 const extOf = (n) => (n.split('.').pop() || '').toLowerCase();
 
+// src: the client id from a "Made with Try a House" link (?ref=), if the visit came through one
+let schemaDone = false;
 async function db(env) {
-  await env.HVLOG.exec("CREATE TABLE IF NOT EXISTS tah_jobs (id TEXT PRIMARY KEY, ts INTEGER, updated INTEGER, maker TEXT, house TEXT, email TEXT, note TEXT, gross REAL, files TEXT, status TEXT, reasons TEXT, runs INTEGER DEFAULT 0, ip TEXT)");
+  if (schemaDone) return env.HVLOG;
+  await env.HVLOG.exec("CREATE TABLE IF NOT EXISTS tah_jobs (id TEXT PRIMARY KEY, ts INTEGER, updated INTEGER, maker TEXT, house TEXT, email TEXT, note TEXT, gross REAL, files TEXT, status TEXT, reasons TEXT, runs INTEGER DEFAULT 0, ip TEXT, src TEXT)");
+  await env.HVLOG.exec('CREATE TABLE IF NOT EXISTS tah_ev (ts INTEGER, v TEXT, s TEXT, d TEXT, p TEXT, ref TEXT, country TEXT, src TEXT)');
+  for (const t of ['tah_jobs', 'tah_ev']) {   // tables made before src existed
+    const cols = (await env.HVLOG.prepare(`PRAGMA table_info(${t})`).all()).results.map(c => c.name);
+    if (!cols.includes('src')) await env.HVLOG.exec(`ALTER TABLE ${t} ADD COLUMN src TEXT`);
+  }
+  schemaDone = true;
   return env.HVLOG;
 }
+const REF_RE = /^[a-z0-9_-]{1,40}$/;
 async function ipKey(request) {
   const ip = request.headers.get('cf-connecting-ip') || 'unknown';
   const day = new Date().toISOString().slice(0, 10);
@@ -238,6 +248,7 @@ async function handleUpload(request, env, ctx, buildMime) {
   let form; try { form = await request.formData(); } catch { return fail(400, 'bad_form', 'Could not read the form.'); }
   const maker = clean(form.get('maker'), 120), house = clean(form.get('house'), 120);
   const email = clean(form.get('email'), 200), note = clean(form.get('note'), 2000);
+  const src = REF_RE.test(String(form.get('ref') || '')) ? String(form.get('ref')) : null;
   const gross = parseFloat(String(form.get('gross') || '').replace(',', '.'));
   if (!maker || !house) return fail(400, 'missing', 'Add the company and house name.');
   if (!EMAIL_RE.test(email)) return fail(400, 'email', 'Please check the e-mail address.');
@@ -274,8 +285,8 @@ async function handleUpload(request, env, ctx, buildMime) {
   if (gross > 0 && gross < 5000) job.gross_m2 = gross;
   if (note) job.note = note;
   await env.TAHKV.put(`job/${id}/in/job.json`, JSON.stringify(job, null, 1));
-  await d.prepare('INSERT INTO tah_jobs (id, ts, updated, maker, house, email, note, gross, files, status, runs, ip) VALUES (?,?,?,?,?,?,?,?,?,?,0,?)')
-    .bind(id, Date.now(), Date.now(), maker, house, email, note, job.gross_m2 || null, JSON.stringify(kept.map(f => ({ name: f.name, size: f.bytes.length }))), 'queued', ip).run();
+  await d.prepare('INSERT INTO tah_jobs (id, ts, updated, maker, house, email, note, gross, files, status, runs, ip, src) VALUES (?,?,?,?,?,?,?,?,?,?,0,?,?)')
+    .bind(id, Date.now(), Date.now(), maker, house, email, note, job.gross_m2 || null, JSON.stringify(kept.map(f => ({ name: f.name, size: f.bytes.length }))), 'queued', ip, src).run();
   ctx.waitUntil((async () => {
     const err = await startJob(env, id);
     if (trusted) return;
@@ -348,9 +359,7 @@ async function handleDone(request, env, ctx, id, buildMime) {
 // ---- funnel events (visitors; no cookies: a random id per browser tab) ---------------------------------
 const EV_STEPS = new Set(['home', 'cta', 'start', 'attempt', 'fail', 'ok']);
 const EV_BOT = /bot|crawl|spider|headless|preview|scan|python|curl|wget|facebookexternalhit|slurp|lighthouse/i;
-async function evTable(env) {
-  await env.HVLOG.exec('CREATE TABLE IF NOT EXISTS tah_ev (ts INTEGER, v TEXT, s TEXT, d TEXT, p TEXT, ref TEXT, country TEXT)');
-}
+async function evTable(env) { await db(env); }
 async function handleEv(request, env) {
   const ok = new Response(null, { status: 204 });
   if (request.method !== 'POST' || EV_BOT.test(request.headers.get('user-agent') || '')) return ok;
@@ -360,8 +369,9 @@ async function handleEv(request, env) {
   let ref = clean(b.r, 200);
   try { const u = new URL(ref); ref = u.hostname === 'tryahouse.com' ? '' : u.hostname; } catch { ref = ''; }
   await evTable(env);
-  await env.HVLOG.prepare('INSERT INTO tah_ev (ts, v, s, d, p, ref, country) VALUES (?,?,?,?,?,?,?)')
-    .bind(Date.now(), v, s, clean(b.d, 200), clean(b.p, 60), ref, (request.cf && request.cf.country) || '').run();
+  const src = REF_RE.test(String(b.src || '')) ? String(b.src) : null;
+  await env.HVLOG.prepare('INSERT INTO tah_ev (ts, v, s, d, p, ref, country, src) VALUES (?,?,?,?,?,?,?,?)')
+    .bind(Date.now(), v, s, clean(b.d, 200), clean(b.p, 60), ref, (request.cf && request.cf.country) || '', src).run();
   return ok;
 }
 
@@ -371,19 +381,24 @@ async function handleAdmin(request, env, ctx, parts, buildMime) {
   const d = await db(env);
   const [what, id, ...rest] = parts;
   if (what === 'jobs') {
-    const { results } = await d.prepare('SELECT id, ts, updated, maker, house, email, note, gross, files, status, reasons, runs FROM tah_jobs ORDER BY ts DESC LIMIT 200').all();
+    const { results } = await d.prepare('SELECT id, ts, updated, maker, house, email, note, gross, files, status, reasons, runs, src FROM tah_jobs ORDER BY ts DESC LIMIT 200').all();
     return json({ ok: true, jobs: results.map(r => ({ ...r, files: JSON.parse(r.files || '[]'), reasons: JSON.parse(r.reasons || '[]') })) });
   }
   if (what === 'funnel') {
     const days = Math.min(365, Math.max(1, parseInt(new URL(request.url).searchParams.get('days') || '30', 10) || 30));
     const since = Date.now() - days * 864e5;
     await evTable(env);
-    const [steps, fails, daily] = await Promise.all([
+    const [steps, fails, daily, refEv, refJobs] = await Promise.all([
       d.prepare('SELECT s, COUNT(DISTINCT v) n FROM tah_ev WHERE ts>? GROUP BY s').bind(since).all(),
       d.prepare("SELECT ts, d, country FROM tah_ev WHERE ts>? AND s='fail' ORDER BY ts DESC LIMIT 50").bind(since).all(),
       d.prepare("SELECT date(ts/1000,'unixepoch') day, s, COUNT(DISTINCT v) n FROM tah_ev WHERE ts>? GROUP BY day, s ORDER BY day").bind(since).all(),
+      d.prepare("SELECT src, COUNT(DISTINCT v) visits, COUNT(DISTINCT CASE WHEN s='start' THEN v END) starts FROM tah_ev WHERE ts>? AND src IS NOT NULL GROUP BY src").bind(since).all(),
+      d.prepare('SELECT src, COUNT(*) n FROM tah_jobs WHERE ts>? AND src IS NOT NULL GROUP BY src').bind(since).all(),
     ]);
-    return json({ ok: true, days, steps: Object.fromEntries(steps.results.map(r => [r.s, r.n])), fails: fails.results, daily: daily.results });
+    const refs = {};
+    for (const r of refEv.results) refs[r.src] = { src: r.src, visits: r.visits, starts: r.starts, uploads: 0 };
+    for (const r of refJobs.results) (refs[r.src] ??= { src: r.src, visits: 0, starts: 0, uploads: 0 }).uploads = r.n;
+    return json({ ok: true, days, steps: Object.fromEntries(steps.results.map(r => [r.s, r.n])), fails: fails.results, daily: daily.results, refs: Object.values(refs).sort((a, b) => b.visits - a.visits) });
   }
   if (!ID_RE.test(id || '')) return fail(404, 'not_found', 'No such job.');
   if (what === 'job') {
