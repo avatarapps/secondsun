@@ -5,7 +5,11 @@
 //  GitHub        GET  /api/tah/file/:id/:name   job.json and drawings      (header x-tah-token)
 //                POST /api/tah/done/:id         result.json, model, check pictures
 //                POST /api/tah/read             Anthropic Messages API through our key (the reader's one model call)
-//  Eva           /api/tah/admin/…               queue, files, re-run with a corrected spec, publish
+//  Eva           /api/tah/admin/…               queue, files, re-run with a corrected spec, publish, funnel
+//                                               (Cloudflare Access login, app „Try a House admin“; x-tah-token also works)
+//  Visitors      POST /api/tah/ev               funnel events: home → cta → start → attempt → fail/ok (no cookies)
+//
+// A house that passes every check is published at once; one that stops waits for Eva in the queue.
 //
 // Files live in KV (TAHKV, 25 MiB per value), job rows in D1 (HVLOG, table tah_jobs).
 // The pipeline itself runs in GitHub Actions (avatarapps/homeview-ios, .github/workflows/tah-job.yml).
@@ -37,6 +41,30 @@ function guard(request, env) {
   if (!tokenOk(request, env)) return fail(401, 'unauthorized', 'Bad or missing x-tah-token.');
   return null;
 }
+// Cloudflare Access: the login in front of /admin and /api/tah/admin hands us a signed JWT (RS256).
+let accessKeys = null, accessKeysAt = 0;
+const b64u = (t) => Uint8Array.from(atob(t.replace(/-/g, '+').replace(/_/g, '/') + '==='.slice((t.length + 3) % 4)), c => c.charCodeAt(0));
+async function accessOk(request, env) {
+  const jwt = request.headers.get('cf-access-jwt-assertion');
+  if (!jwt || !env.ACCESS_TEAM || !env.ACCESS_AUD) return false;
+  try {
+    const [h, p, sig] = jwt.split('.');
+    const head = JSON.parse(new TextDecoder().decode(b64u(h))), body = JSON.parse(new TextDecoder().decode(b64u(p)));
+    const iss = `https://${env.ACCESS_TEAM}.cloudflareaccess.com`;
+    if (body.iss !== iss || !(Array.isArray(body.aud) ? body.aud : [body.aud]).includes(env.ACCESS_AUD) || !(body.exp * 1000 > Date.now())) return false;
+    if (!accessKeys || Date.now() - accessKeysAt > 3600e3) {
+      accessKeys = (await (await fetch(iss + '/cdn-cgi/access/certs')).json()).keys || []; accessKeysAt = Date.now();
+    }
+    const jwk = accessKeys.find(k => k.kid === head.kid);
+    if (!jwk) return false;
+    const key = await crypto.subtle.importKey('jwk', jwk, { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256' }, false, ['verify']);
+    return await crypto.subtle.verify('RSASSA-PKCS1-v1_5', key, b64u(sig), new TextEncoder().encode(h + '.' + p));
+  } catch (e) { return false; }
+}
+async function adminGuard(request, env) {
+  if (tokenOk(request, env) || await accessOk(request, env)) return null;
+  return fail(401, 'unauthorized', 'Log in.');
+}
 const newId = () => [...crypto.getRandomValues(new Uint8Array(12))].map(b => 'abcdefghijkmnpqrstuvwxyz23456789'[b % 32]).join('');
 const ID_RE = /^[a-z0-9]{12}$/;
 const safeName = (n) => clean(n, 120).replace(/[\\/]/g, '_').replace(/[^\w.\- ()äöüõÄÖÜÕ]/g, '_') || 'file';
@@ -58,6 +86,23 @@ async function mailEva(env, buildMime, subject, text) {
     const raw = buildMime({ from: env.FROM_ADDRESS, fromName: 'Try a House', to: env.TO_ADDRESS, subject, text, attachments: [] });
     await env.EMAIL.send(new EmailMessage(env.FROM_ADDRESS, env.TO_ADDRESS, raw));
   } catch (e) { console.error('tah mail', e && e.message); }
+}
+
+// Mail to the manufacturer from hello@tryahouse.com (Cloudflare Email Service binding MAKER_EMAIL).
+// Off until Eva has approved the texts and sending is set up: TAH_MAKER_MAIL = "on".
+const MAKER_FROM = 'hello@tryahouse.com';
+const MAKER_MAIL = {
+  ready: (house, link) => ({ subject: `${house} is ready`, text: `${house} is ready to view in 3D and on your own plot: ${link}` }),
+};
+async function mailMaker(env, kind, row, id) {
+  if (env.TAH_MAKER_MAIL !== 'on' || !env.MAKER_EMAIL || !MAKER_MAIL[kind] || row.ip === TRUSTED_IP || !EMAIL_RE.test(row.email || '')) return;
+  const sent = `job/${id}/out/mail-${kind}`;
+  if (await env.TAHKV.get(sent)) return;
+  try {
+    const m = MAKER_MAIL[kind](row.house, `https://tryahouse.com/start/#${id}`);
+    await env.MAKER_EMAIL.send({ from: { email: MAKER_FROM, name: 'Try a House' }, to: row.email, subject: m.subject, text: m.text });
+    await env.TAHKV.put(sent, String(Date.now()));
+  } catch (e) { console.error('tah maker mail', e && (e.code || e.message)); }
 }
 
 async function dispatch(env, id) {
@@ -166,7 +211,7 @@ async function handleUpload(request, env, ctx, buildMime) {
   const maker = clean(form.get('maker'), 120), house = clean(form.get('house'), 120);
   const email = clean(form.get('email'), 200), note = clean(form.get('note'), 2000);
   const gross = parseFloat(String(form.get('gross') || '').replace(',', '.'));
-  if (!maker || !house) return fail(400, 'missing', 'Company and house name are needed.');
+  if (!maker || !house) return fail(400, 'missing', 'Add the company and house name.');
   if (!EMAIL_RE.test(email)) return fail(400, 'email', 'Please check the e-mail address.');
   if (clean(form.get('website'), 100)) return json({ ok: true, id: newId() });   // honeypot
   const files = form.getAll('files').filter(f => f && typeof f === 'object' && f.size > 0);
@@ -244,7 +289,7 @@ async function handleDone(request, env, ctx, id, buildMime) {
   const g = guard(request, env); if (g) return g;
   if (!ID_RE.test(id)) return fail(404, 'not_found', 'No such job.');
   const d = await db(env);
-  const row = await d.prepare('SELECT maker, house, ip FROM tah_jobs WHERE id=?').bind(id).first();
+  const row = await d.prepare('SELECT maker, house, email, ip FROM tah_jobs WHERE id=?').bind(id).first();
   if (!row) return fail(404, 'not_found', 'No such job.');
   const form = await request.formData();
   const resText = typeof form.get('result') === 'string' ? form.get('result') : await (form.get('result') || new Blob(['{}'])).text();
@@ -260,23 +305,56 @@ async function handleDone(request, env, ctx, id, buildMime) {
   if (spec) await env.TAHKV.put(`job/${id}/out/spec.json`, typeof spec === 'string' ? spec : await spec.text());
   const log = form.get('log');
   if (log) await env.TAHKV.put(`job/${id}/out/log.txt`, typeof log === 'string' ? log.slice(-200000) : (await log.text()).slice(-200000));
-  const status = res.status === 'ready' && model ? 'ready' : res.status === 'error' ? 'failed' : 'review';
+  // passed every check -> published straight away (Eva 9.12); anything else waits in her queue
+  const status = res.status === 'ready' && model ? 'published' : res.status === 'error' ? 'failed' : 'review';
   const reasons = Array.isArray(res.reasons) ? res.reasons : [];
   await d.prepare('UPDATE tah_jobs SET status=?, reasons=?, updated=? WHERE id=?').bind(status, JSON.stringify(reasons), Date.now(), id).run();
   if (row.ip !== TRUSTED_IP) ctx.waitUntil(mailEva(env, buildMime,
-    `Try a House: ${row.maker}, ${row.house} – ${status === 'ready' ? 'valmis, ootab avaldamist' : 'vajab vaatamist'}`,
-    (status === 'ready' ? 'Kõik kontrollid läbisid. Vaata üle ja avalda.\n' : 'Põhjused:\n- ' + (reasons.join('\n- ') || 'tundmatu')) + '\n\nhttps://tryahouse.com/admin/#' + id));
+    `Try a House: ${row.maker}, ${row.house} – ${status === 'published' ? 'avaldatud' : 'vajab vaatamist'}`,
+    (status === 'published' ? `Kõik kontrollid läbisid, maja on avaldatud.\nhttps://tryahouse.com/start/#${id}\n` : 'Põhjused:\n- ' + (reasons.join('\n- ') || 'tundmatu')) + '\n\nJärjekord: https://tryahouse.com/admin/#' + id));
+  if (status === 'published') ctx.waitUntil(mailMaker(env, 'ready', row, id));
   return json({ ok: true, status });
 }
 
+// ---- funnel events (visitors; no cookies: a random id per browser tab) ---------------------------------
+const EV_STEPS = new Set(['home', 'cta', 'start', 'attempt', 'fail', 'ok']);
+const EV_BOT = /bot|crawl|spider|headless|preview|scan|python|curl|wget|facebookexternalhit|slurp|lighthouse/i;
+async function evTable(env) {
+  await env.HVLOG.exec('CREATE TABLE IF NOT EXISTS tah_ev (ts INTEGER, v TEXT, s TEXT, d TEXT, p TEXT, ref TEXT, country TEXT)');
+}
+async function handleEv(request, env) {
+  const ok = new Response(null, { status: 204 });
+  if (request.method !== 'POST' || EV_BOT.test(request.headers.get('user-agent') || '')) return ok;
+  let b; try { const t = await request.text(); if (t.length > 2000) return ok; b = JSON.parse(t); } catch { return ok; }
+  const s = clean(b.s, 12), v = clean(b.v, 16);
+  if (!EV_STEPS.has(s) || !/^[a-z0-9]{6,16}$/.test(v)) return ok;
+  let ref = clean(b.r, 200);
+  try { const u = new URL(ref); ref = u.hostname === 'tryahouse.com' ? '' : u.hostname; } catch { ref = ''; }
+  await evTable(env);
+  await env.HVLOG.prepare('INSERT INTO tah_ev (ts, v, s, d, p, ref, country) VALUES (?,?,?,?,?,?,?)')
+    .bind(Date.now(), v, s, clean(b.d, 200), clean(b.p, 60), ref, (request.cf && request.cf.country) || '').run();
+  return ok;
+}
+
 // ---- Eva: queue ---------------------------------------------------------------------------------
-async function handleAdmin(request, env, ctx, parts) {
-  const g = guard(request, env); if (g) return g;
+async function handleAdmin(request, env, ctx, parts, buildMime) {
+  const g = await adminGuard(request, env); if (g) return g;
   const d = await db(env);
   const [what, id, ...rest] = parts;
   if (what === 'jobs') {
     const { results } = await d.prepare('SELECT id, ts, updated, maker, house, email, note, gross, files, status, reasons, runs FROM tah_jobs ORDER BY ts DESC LIMIT 200').all();
     return json({ ok: true, jobs: results.map(r => ({ ...r, files: JSON.parse(r.files || '[]'), reasons: JSON.parse(r.reasons || '[]') })) });
+  }
+  if (what === 'funnel') {
+    const days = Math.min(365, Math.max(1, parseInt(new URL(request.url).searchParams.get('days') || '30', 10) || 30));
+    const since = Date.now() - days * 864e5;
+    await evTable(env);
+    const [steps, fails, daily] = await Promise.all([
+      d.prepare('SELECT s, COUNT(DISTINCT v) n FROM tah_ev WHERE ts>? GROUP BY s').bind(since).all(),
+      d.prepare("SELECT ts, d, country FROM tah_ev WHERE ts>? AND s='fail' ORDER BY ts DESC LIMIT 50").bind(since).all(),
+      d.prepare("SELECT date(ts/1000,'unixepoch') day, s, COUNT(DISTINCT v) n FROM tah_ev WHERE ts>? GROUP BY day, s ORDER BY day").bind(since).all(),
+    ]);
+    return json({ ok: true, days, steps: Object.fromEntries(steps.results.map(r => [r.s, r.n])), fails: fails.results, daily: daily.results });
   }
   if (!ID_RE.test(id || '')) return fail(404, 'not_found', 'No such job.');
   if (what === 'job') {
@@ -311,10 +389,11 @@ async function handleAdmin(request, env, ctx, parts) {
     return err ? fail(502, 'dispatch', err) : json({ ok: true });
   }
   if (what === 'publish' || what === 'unpublish') {
-    const row = await d.prepare('SELECT status FROM tah_jobs WHERE id=?').bind(id).first();
+    const row = await d.prepare('SELECT house, email, ip, status FROM tah_jobs WHERE id=?').bind(id).first();
     if (!row) return fail(404, 'not_found', 'No such job.');
     if (what === 'publish' && !(await env.TAHKV.get(`job/${id}/out/model.glb`, 'stream'))) return fail(409, 'no_model', 'No model to publish.');
     await d.prepare('UPDATE tah_jobs SET status=?, updated=? WHERE id=?').bind(what === 'publish' ? 'published' : 'ready', Date.now(), id).run();
+    if (what === 'publish') ctx.waitUntil(mailMaker(env, 'ready', row, id));
     return json({ ok: true });
   }
   return fail(404, 'not_found', 'Unknown action.');
@@ -331,7 +410,8 @@ export async function handleTah(request, env, ctx, url, buildMime) {
       case 'model': return await handleModel(env, (p[1] || '').replace(/\.glb$/, ''), request);
       case 'file': return await handleFile(request, env, p[1] || '', p.slice(2).join('/'));
       case 'done': return await handleDone(request, env, ctx, p[1] || '', buildMime);
-      case 'admin': return await handleAdmin(request, env, ctx, p.slice(1));
+      case 'admin': return await handleAdmin(request, env, ctx, p.slice(1), buildMime);
+      case 'ev': return await handleEv(request, env);
     }
   } catch (e) {
     console.error('tah', e && e.stack || e);
