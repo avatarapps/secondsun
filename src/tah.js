@@ -19,6 +19,7 @@ const EMAIL_RE = /^[^\s@<>"',;]+@[^\s@<>"',;]+\.[^\s@<>"',;]+$/;
 
 const MODELS = new Set(['claude-opus-5-5', 'claude-sonnet-5-5']);
 const MAX_READ_BODY = 20 * 1024 * 1024, MAX_TOKENS = 16000;
+const TRUSTED_IP = 'token';   // tokeniga üles laaditud tööde ip-väli
 const MAX_FILES = 8, MAX_FILE = 24 * 1024 * 1024, MAX_TOTAL = 60 * 1024 * 1024;
 const PER_IP_DAY = 3, ALL_DAY = 30;              // uploads per address / in total per 24 h (model calls cost money)
 const REPO = 'avatarapps/homeview-ios';
@@ -184,12 +185,16 @@ async function handleUpload(request, env, ctx, buildMime) {
     kept.push({ name: n, bytes });
   }
   if (total > MAX_TOTAL) return fail(413, 'too_large', 'Files are too large (max 60 MB in total).');
-  const d = await db(env), ip = await ipKey(request), since = Date.now() - 864e5;
-  const [mine, all] = await Promise.all([
-    d.prepare('SELECT COUNT(*) n FROM tah_jobs WHERE ip=? AND ts>?').bind(ip, since).first(),
-    d.prepare('SELECT COUNT(*) n FROM tah_jobs WHERE ts>?').bind(since).first(),
-  ]);
-  if ((mine && mine.n >= PER_IP_DAY) || (all && all.n >= ALL_DAY)) return fail(429, 'busy', 'We have many houses in the works today. Please try again tomorrow.');
+  // Õige x-tah-token (Eva / jooniste test): päevalimiit ei kehti, kirju ei saadeta, ei loe tootjate limiidi hulka.
+  const trusted = tokenOk(request, env);
+  const d = await db(env), ip = trusted ? TRUSTED_IP : await ipKey(request), since = Date.now() - 864e5;
+  if (!trusted) {
+    const [mine, all] = await Promise.all([
+      d.prepare('SELECT COUNT(*) n FROM tah_jobs WHERE ip=? AND ts>?').bind(ip, since).first(),
+      d.prepare('SELECT COUNT(*) n FROM tah_jobs WHERE ts>? AND ip<>?').bind(since, TRUSTED_IP).first(),
+    ]);
+    if ((mine && mine.n >= PER_IP_DAY) || (all && all.n >= ALL_DAY)) return fail(429, 'busy', 'We have many houses in the works today. Please try again tomorrow.');
+  }
   const id = newId();
   for (const f of kept) await env.TAHKV.put(`job/${id}/in/${f.name}`, f.bytes);
   const job = { maker, house, files: kept.map(f => f.name) };
@@ -200,6 +205,7 @@ async function handleUpload(request, env, ctx, buildMime) {
     .bind(id, Date.now(), Date.now(), maker, house, email, note, job.gross_m2 || null, JSON.stringify(kept.map(f => ({ name: f.name, size: f.bytes.length }))), 'queued', ip).run();
   ctx.waitUntil((async () => {
     const err = await startJob(env, id);
+    if (trusted) return;
     await mailEva(env, buildMime, `Try a House: uus maja – ${maker}, ${house}`,
       `${maker} laadis üles maja „${house}“ (${kept.length} faili).\nE-post: ${email}\n${note ? 'Märkus: ' + note + '\n' : ''}` +
       (err ? `\nTöö käivitamine ebaõnnestus: ${err}\n` : '\nTöö käivitus.\n') + `\nJärjekord: https://tryahouse.com/admin/`);
@@ -238,7 +244,7 @@ async function handleDone(request, env, ctx, id, buildMime) {
   const g = guard(request, env); if (g) return g;
   if (!ID_RE.test(id)) return fail(404, 'not_found', 'No such job.');
   const d = await db(env);
-  const row = await d.prepare('SELECT maker, house FROM tah_jobs WHERE id=?').bind(id).first();
+  const row = await d.prepare('SELECT maker, house, ip FROM tah_jobs WHERE id=?').bind(id).first();
   if (!row) return fail(404, 'not_found', 'No such job.');
   const form = await request.formData();
   const resText = typeof form.get('result') === 'string' ? form.get('result') : await (form.get('result') || new Blob(['{}'])).text();
@@ -257,7 +263,7 @@ async function handleDone(request, env, ctx, id, buildMime) {
   const status = res.status === 'ready' && model ? 'ready' : res.status === 'error' ? 'failed' : 'review';
   const reasons = Array.isArray(res.reasons) ? res.reasons : [];
   await d.prepare('UPDATE tah_jobs SET status=?, reasons=?, updated=? WHERE id=?').bind(status, JSON.stringify(reasons), Date.now(), id).run();
-  ctx.waitUntil(mailEva(env, buildMime,
+  if (row.ip !== TRUSTED_IP) ctx.waitUntil(mailEva(env, buildMime,
     `Try a House: ${row.maker}, ${row.house} – ${status === 'ready' ? 'valmis, ootab avaldamist' : 'vajab vaatamist'}`,
     (status === 'ready' ? 'Kõik kontrollid läbisid. Vaata üle ja avalda.\n' : 'Põhjused:\n- ' + (reasons.join('\n- ') || 'tundmatu')) + '\n\nhttps://tryahouse.com/admin/#' + id));
   return json({ ok: true, status });
