@@ -22,7 +22,10 @@
     "FROM_ADDRESS": "veeb@secondsun.ee",
     "ANTHROPIC_MODEL": "claude-haiku-5-5",
     // Apple arendajakonto Team ID (homeview.secondsun.ee App Clipi seos). Tühi = seosefaili ei serveerita.
-    "HV_TEAM_ID": "57BY6HBJQN"
+    "HV_TEAM_ID": "57BY6HBJQN",
+    // Cloudflare Access (rakendus „Try a House admin“: tryahouse.com/admin ja /api/tah/admin); src/tah.js kontrollib JWT-d.
+    "ACCESS_TEAM": "secondsun",
+    "ACCESS_AUD": "79067bf0d03ac2fa44680ddd86745d0aafef3e0059f18645c40b67873e32e39f"
   }
   // HV_LOG_TOKEN (avamiste logi lugemise võti, /api/hv-log?t=…) on samuti salajane väärtus.
   // TAH_PIPE_TOKEN (torustiku ja töölaua võti, sama väärtus GitHubi saladuses) ja GITHUB_DISPATCH_TOKEN (GitHubi võti, homeview-ios Contents: write) on salajased väärtused.
