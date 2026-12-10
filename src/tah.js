@@ -91,8 +91,36 @@ async function mailEva(env, buildMime, subject, text) {
 // Mail to the manufacturer from hello@tryahouse.com (Cloudflare Email Service binding MAKER_EMAIL).
 // Off until Eva has approved the texts and sending is set up: TAH_MAKER_MAIL = "on".
 const MAKER_FROM = 'hello@tryahouse.com';
+const escH = (t) => String(t).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
+const SERIF = "font-family:'Instrument Serif',Georgia,'Times New Roman',serif", SANS = "font-family:'Inter Tight',Helvetica,Arial,sans-serif";
+// Eva approved 10.12 („Tootja kirjad.html“)
+function makerHtml(title, accent, body, button) {
+  return `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"></head><body style="margin:0;padding:0;background:#EEECE6">
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#EEECE6;margin:0;padding:0">
+ <tr><td align="center" style="padding:40px 16px">
+  <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:520px">
+   <tr><td style="${SERIF};font-size:26px;line-height:1;color:#1B1D1C;padding:0 0 28px;border-bottom:1px solid #1B1D1C">Try <i style="color:#A5532E">a</i> House</td></tr>
+   <tr><td style="padding:36px 0 0;${SERIF};font-size:34px;line-height:1.15;color:#1B1D1C">${escH(title)} is <i style="color:#A5532E">${accent}</i></td></tr>
+   <tr><td style="padding:18px 0 0;${SANS};font-size:16px;line-height:1.6;color:#44484A">${body}</td></tr>${button ? `
+   <tr><td style="padding:24px 0 0">
+     <a href="${button.href}" style="display:inline-block;background:#1B1D1C;color:#F6F5F1;${SANS};font-size:16px;font-weight:500;text-decoration:none;padding:15px 22px">${escH(button.label)}</a>
+   </td></tr>` : ''}
+   <tr><td style="padding:40px 0 0;${SANS};font-size:12px;line-height:1.5;color:#6A6E70">Try a House · <a href="https://tryahouse.com" style="color:#6A6E70">tryahouse.com</a></td></tr>
+  </table>
+ </td></tr>
+</table></body></html>`;
+}
 const MAKER_MAIL = {
-  ready: (house, link) => ({ subject: `${house} is ready`, text: `${house} is ready to view in 3D and on your own plot: ${link}` }),
+  upload: (house) => ({
+    subject: `We got your drawings – ${house}`,
+    text: `${house} is in the works.\n\nIt's usually ready within minutes, at most a few hours. We'll email you the link as soon as it is.\n\nTry a House · tryahouse.com`,
+    html: makerHtml(house, 'in the works', "It's usually ready within minutes, at most a few hours. We'll email you the link as soon as it is."),
+  }),
+  ready: (house, link) => ({
+    subject: `${house} is ready`,
+    text: `${house} is ready.\n\nSee ${house} in 3D and on your own plot:\n${link}\n\nTry a House · tryahouse.com`,
+    html: makerHtml(house, 'ready', `See ${escH(house)} in 3D and on your own plot:`, { href: link, label: `See ${house}` }),
+  }),
 };
 async function mailMaker(env, kind, row, id) {
   if (env.TAH_MAKER_MAIL !== 'on' || !env.MAKER_EMAIL || !MAKER_MAIL[kind] || row.ip === TRUSTED_IP || !EMAIL_RE.test(row.email || '')) return;
@@ -100,7 +128,7 @@ async function mailMaker(env, kind, row, id) {
   if (await env.TAHKV.get(sent)) return;
   try {
     const m = MAKER_MAIL[kind](row.house, `https://tryahouse.com/start/#${id}`);
-    await env.MAKER_EMAIL.send({ from: { email: MAKER_FROM, name: 'Try a House' }, to: row.email, subject: m.subject, text: m.text });
+    await env.MAKER_EMAIL.send({ from: { email: MAKER_FROM, name: 'Try a House' }, to: row.email, subject: m.subject, text: m.text, html: m.html });
     await env.TAHKV.put(sent, String(Date.now()));
   } catch (e) { console.error('tah maker mail', e && (e.code || e.message)); }
 }
@@ -251,6 +279,7 @@ async function handleUpload(request, env, ctx, buildMime) {
   ctx.waitUntil((async () => {
     const err = await startJob(env, id);
     if (trusted) return;
+    await mailMaker(env, 'upload', { house, email, ip }, id);
     await mailEva(env, buildMime, `Try a House: uus maja – ${maker}, ${house}`,
       `${maker} laadis üles maja „${house}“ (${kept.length} faili).\nE-post: ${email}\n${note ? 'Märkus: ' + note + '\n' : ''}` +
       (err ? `\nTöö käivitamine ebaõnnestus: ${err}\n` : '\nTöö käivitus.\n') + `\nJärjekord: https://tryahouse.com/admin/`);

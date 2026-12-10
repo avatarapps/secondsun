@@ -3,7 +3,11 @@
   "main": "src/worker.js",
   "compatibility_date": "2025-09-01",
   "assets": { "directory": "./public", "binding": "ASSETS", "run_worker_first": true },
-  "send_email": [{ "name": "EMAIL" }],
+  "send_email": [
+    { "name": "EMAIL" },
+    // Tootja kirjad (Cloudflare Email Service, domeen tryahouse.com): ainult hello@tryahouse.com nimel.
+    { "name": "MAKER_EMAIL", "allowed_sender_addresses": ["hello@tryahouse.com"] }
+  ],
   // Homeview demode avamiste logi (src/hvlog.js).
   "d1_databases": [{ "binding": "HVLOG", "database_name": "homeview-loghomeview-log", "database_id": "83ab56cc-c3a0-4a05-b571-d664aaed1a1d" }],
   // Hommikune kokkuvõttekiri on välja lülitatud (27.11). Tühi loend eemaldab ajastused ka Cloudflare'ist.
@@ -25,6 +29,8 @@
     "HV_TEAM_ID": "57BY6HBJQN",
     // Cloudflare Access (rakendus „Try a House admin“: tryahouse.com/admin ja /api/tah/admin); src/tah.js kontrollib JWT-d.
     "ACCESS_TEAM": "secondsun",
+    // Tootja kirjad üleslaadimisel ja avaldamisel (src/tah.js, mailMaker): "on" / muu = väljas.
+    "TAH_MAKER_MAIL": "on",
     "ACCESS_AUD": "79067bf0d03ac2fa44680ddd86745d0aafef3e0059f18645c40b67873e32e39f"
   }
   // HV_LOG_TOKEN (avamiste logi lugemise võti, /api/hv-log?t=…) on samuti salajane väärtus.
