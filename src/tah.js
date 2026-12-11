@@ -506,6 +506,7 @@ async function handleHouse(request, env, id) {
   if (res.brand && res.brand.use !== false) out.brand = res.brand;
   if (status !== 'live') {
     out.email = row.email;
+    if (row.website) out.site = row.website;   // the maker's domain for the "on your website" picture
     if (ends) out.trial = { ends, days: Math.max(0, Math.ceil((ends - Date.now()) / 864e5)) };
     if (status === 'fix') out.fix = Array.isArray(res.maker_fix) ? res.maker_fix : [];
     if (status === 'extra') {
