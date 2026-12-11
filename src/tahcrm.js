@@ -65,6 +65,10 @@ export async function hot(env, h, id, kind, text) {
 export async function contacts(env) {
   await contactTable(env);
   const d = env.HVLOG;
+  // makers from before this table existed (token uploads are ours, not makers)
+  await d.prepare(`INSERT OR IGNORE INTO tah_contact (email, company, website, source, co, ts, mails)
+    SELECT lower(email), maker, website, CASE WHEN src IS NULL OR src='' THEN 'free house' WHEN src='demo' THEN 'demo' ELSE 'ref:' || src END, co, MIN(ts), 0
+    FROM tah_jobs WHERE ip <> 'token' AND email IS NOT NULL AND email <> '' GROUP BY lower(email)`).run();
   const { results: cs } = await d.prepare('SELECT * FROM tah_contact ORDER BY ts DESC LIMIT 2000').all();
   const { results: jobs } = await d.prepare("SELECT id, co, lower(email) email, status, pub, paid, house FROM tah_jobs WHERE status NOT IN ('replaced')").all();
   let accts = []; try { accts = (await d.prepare("SELECT co FROM tah_acct WHERE status IN ('active','trialing','past_due')").all()).results; } catch {}
