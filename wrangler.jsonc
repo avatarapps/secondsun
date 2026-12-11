@@ -31,6 +31,7 @@
     "ACCESS_TEAM": "secondsun",
     // Tootja kirjad üleslaadimisel ja avaldamisel (src/tah.js, mailMaker): "on" / muu = väljas.
     "TAH_MAKER_MAIL": "on",
+    "TAH_STRIPE_TAX": "on",   // Stripe Tax: Eesti 24%, EL ettevõtetele KMKR-iga pöördmaks (Eesti registreering Stripe → Tax, 11.12)
     "ACCESS_AUD": "79067bf0d03ac2fa44680ddd86745d0aafef3e0059f18645c40b67873e32e39f"
   }
   // HV_LOG_TOKEN (avamiste logi lugemise võti, /api/hv-log?t=…) on samuti salajane väärtus.
