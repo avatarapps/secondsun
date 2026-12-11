@@ -318,6 +318,7 @@ export async function adminOverview(env, h, followList) {
   const { results: jobs } = await d.prepare("SELECT id, co, maker, house, email, status, pub, paid, ts, updated, src, website, reasons FROM tah_jobs WHERE status<>'replaced' AND (ip IS NULL OR ip<>'token') ORDER BY ts").all();
   // makers: one row per company
   const cos = new Map();
+  for (const j of jobs) j.co = j.co || h.companyKey(j.email) || 'unknown';   // the oldest jobs have no company
   for (const j of jobs) {
     const c = cos.get(j.co) || { co: j.co, name: j.maker, domain: j.co.includes('@') ? (j.website || '').split('/')[0] : j.co, first: j.ts, src: j.src, jobs: [] };
     c.name = j.maker || c.name; c.jobs.push(j); cos.set(j.co, c);
