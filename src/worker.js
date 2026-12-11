@@ -1,7 +1,8 @@
 // Second Sun — serves the static site, asks AI follow-up questions and e-mails inquiries (with attachments).
 import { EmailMessage } from 'cloudflare:email';
 import { handleEvent, handleLog, logArPage, evaCookie, dailyMail } from './hvlog.js';
-import { handleTah, frameAncestors } from './tah.js';
+import { handleTah, frameAncestors, tahDaily } from './tah.js';
+const TAH_CRON = '17 8 * * *';   // Try a House follow-ups, 10:17 in Tallinn (winter)
 
 const json = (obj, status = 200) => new Response(JSON.stringify(obj), { status, headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' } });
 const clean = (v, max) => String(v == null ? '' : v).replace(/\r/g, '').replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F]/g, '').slice(0, max).trim();
@@ -376,6 +377,7 @@ async function handleTryAHouse(request, env, ctx, url) {
 
 export default {
   async scheduled(event, env, ctx) {
+    if (event.cron === TAH_CRON) { ctx.waitUntil(tahDaily(env, buildMime).catch((err) => console.error('tah daily', err && err.message))); return; }
     ctx.waitUntil(dailyMail(env, buildMime).catch((err) => console.error('hv daily', err && err.message)));
   },
   async fetch(request, env, ctx) {

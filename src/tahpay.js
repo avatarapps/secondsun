@@ -132,11 +132,11 @@ async function hmac(env, msg) {
   const k = await crypto.subtle.importKey('raw', new TextEncoder().encode('tah-login|' + (env.TAH_LOGIN_SECRET || env.TAH_PIPE_TOKEN || '')), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
   return b64u(await crypto.subtle.sign('HMAC', k, new TextEncoder().encode(msg)));
 }
-async function makeToken(env, kind, email, ttl) {
+export async function makeToken(env, kind, email, ttl) {
   const body = b64u(new TextEncoder().encode(JSON.stringify({ k: kind, e: email, x: Date.now() + ttl })));
   return body + '.' + await hmac(env, body);
 }
-async function readToken(env, kind, tok) {
+export async function readToken(env, kind, tok) {
   const [body, sig] = String(tok || '').split('.');
   if (!body || !sig || await hmac(env, body) !== sig) return null;
   try { const d = JSON.parse(decodeURIComponent(escape(fromB64u(body)))); return d.k === kind && d.x > Date.now() && EMAIL_RE.test(d.e) ? d.e : null; } catch { return null; }
@@ -185,6 +185,7 @@ export async function handleCheckout(request, env, h) {
     ...(env.TAH_STRIPE_TAX === 'on' ? { automatic_tax: { enabled: true } } : {}),
   };
   const s = await stripe(env, 'POST', 'checkout/sessions', params);
+  if (b.id && h.hot) await h.hot(env, h, b.id, 'go', `avas makse (${n} houses, ${per === 'y' ? 'aastane' : 'kuine'})`).catch(() => {});
   return json({ ok: true, url: s.url });
 }
 

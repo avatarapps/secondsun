@@ -11,7 +11,7 @@
   // Homeview demode avamiste logi (src/hvlog.js).
   "d1_databases": [{ "binding": "HVLOG", "database_name": "homeview-loghomeview-log", "database_id": "83ab56cc-c3a0-4a05-b571-d664aaed1a1d" }],
   // Hommikune kokkuvõttekiri on välja lülitatud (27.11). Tühi loend eemaldab ajastused ka Cloudflare'ist.
-  "triggers": { "crons": [] },
+  "triggers": { "crons": ["17 8 * * *"] },   // ainult Try a House järelkirjad (src/tah.js tahDaily); välja lülitatud, kuni TAH_FOLLOWUP = "on"
   // Try a House torustik (src/tah.js): üleslaaditud joonised, mudelid ja kontrollpildid.
   "kv_namespaces": [{ "binding": "TAHKV", "id": "25a4accb4d16485193d41a3cd081bfe5" }],
   // Rämpspäringute kaitse: päringuid IP kohta minutis.
