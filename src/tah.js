@@ -468,8 +468,9 @@ async function handleInquiry(request, env, ctx, id, buildMime) {
     await env.MAKER_EMAIL.send({ from: { email: MAKER_FROM, name: 'Try a House' }, to: row.email, ...(email ? { replyTo: email } : {}),
       subject: `Inquiry: ${row.house}${name ? ' – ' + name : ''}`, text, ...(attachments.length ? { attachments } : {}) });
   } catch (e) { console.error('tah inquiry', e && (e.code || e.message)); return fail(502, 'send', 'Could not send. Please try again.'); }
+  // Eva gets the signal, not the buyer's personal data (we only deliver it for the maker: DPA)
   ctx.waitUntil(mailEva(env, buildMime, `Try a House: PÄRING – ${row.maker}, ${row.house}`,
-    `Ostja saatis maja lehelt päringu (läks tootjale ${row.email}).\n\n${text}\n\nhttps://tryahouse.com/admin/#${id}`));
+    `Ostja saatis maja lehelt päringu, see läks tootjale ${row.email}.\n\n${rows.join('\n')}\nKontakt: ${email ? 'e-post' : 'telefon'}${attachments.length ? ` · ${attachments.length} pilti` : ''}\n\nhttps://tryahouse.com/admin/#${id}`));
   return json({ ok: true });
 }
 
