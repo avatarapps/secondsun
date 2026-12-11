@@ -832,6 +832,7 @@ export async function handleTah(request, env, ctx, url, buildMime) {
     }
   } catch (e) {
     console.error('tah', e && e.stack || e);
+    if (p[0] === 'admin') return fail(500, 'server', String(e && e.message || e).slice(0, 300));   // Eva sees why (behind Access)
     return fail(500, 'server', 'Something went wrong.');
   }
   return fail(404, 'not_found', 'Unknown endpoint.');
