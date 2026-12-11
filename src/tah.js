@@ -15,7 +15,7 @@
 // The pipeline itself runs in GitHub Actions (avatarapps/homeview-ios, .github/workflows/tah-job.yml).
 // Secrets: TAH_PIPE_TOKEN (same value in GitHub), GITHUB_DISPATCH_TOKEN (starts the GitHub job).
 import { EmailMessage } from 'cloudflare:email';
-import { handleCheckout, handleStripeHook, handleLogin, handleSession, handleAccount, handlePortal } from './tahpay.js';
+import { handleCheckout, handleStripeHook, handleLogin, handleSession, handleAccount, handlePortal, handleDomains, handleInstructions } from './tahpay.js';
 
 const json = (obj, status = 200) => new Response(JSON.stringify(obj), { status, headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' } });
 const fail = (status, error, message) => json({ ok: false, error, message }, status);
@@ -91,6 +91,70 @@ async function db(env) {
   return env.HVLOG;
 }
 const REF_RE = /^[a-z0-9_-]{1,40}$/;
+
+// ---- the maker's page for their website: tryahouse.com/m/<slug>/ = every live house, one configurator ---------
+// Embedded with an iframe (or linked). Only paid (live) houses are on it; previews never are.
+// frame-ancestors = the maker's own domains (set in the account; by default their website and e-mail domain).
+const SLUG_RE = /^[a-z0-9]{6,12}$/;
+let makerDone = false;
+async function makerTable(env) {
+  if (makerDone) return;
+  await env.HVLOG.exec('CREATE TABLE IF NOT EXISTS tah_maker (co TEXT PRIMARY KEY, slug TEXT UNIQUE, domains TEXT, ts INTEGER)');
+  makerDone = true;
+}
+export const houseSlug = (h) => String(h || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '') || 'house';
+async function defaultDomains(d, co) {
+  const out = new Set();
+  if (!co.includes('@')) out.add(co);
+  const { results } = await d.prepare("SELECT DISTINCT website FROM tah_jobs WHERE co=? AND website IS NOT NULL AND website<>''").bind(co).all();
+  for (const r of results) out.add(String(r.website).split('/')[0].toLowerCase());
+  for (const x of [...out]) out.add(x.startsWith('www.') ? x.slice(4) : 'www.' + x);
+  return [...out];
+}
+async function makerOf(env, co) {
+  const d = await db(env); await makerTable(env);
+  let m = await d.prepare('SELECT co, slug, domains FROM tah_maker WHERE co=?').bind(co).first();
+  if (!m) {
+    m = { co, slug: rnd(8), domains: JSON.stringify(await defaultDomains(d, co)) };
+    await d.prepare('INSERT OR IGNORE INTO tah_maker (co, slug, domains, ts) VALUES (?,?,?,?)').bind(m.co, m.slug, m.domains, Date.now()).run();
+    m = await d.prepare('SELECT co, slug, domains FROM tah_maker WHERE co=?').bind(co).first();
+  }
+  return { co: m.co, slug: m.slug, domains: JSON.parse(m.domains || '[]') };
+}
+async function setDomains(env, co, list) {
+  const clean = [...new Set(list.map(x => String(x).trim().toLowerCase().replace(/^https?:\/\//, '').split('/')[0]).filter(x => /^[a-z0-9.-]+\.[a-z]{2,}(:\d+)?$/.test(x)))].slice(0, 10);
+  await makerOf(env, co);
+  await (await db(env)).prepare('UPDATE tah_maker SET domains=? WHERE co=?').bind(JSON.stringify(clean), co).run();
+  return clean;
+}
+// for the worker: who may put /m/<slug>/ in an iframe
+export async function frameAncestors(env, slug) {
+  if (!SLUG_RE.test(slug)) return "'self'";
+  try {
+    await makerTable(env);
+    const m = await (await db(env)).prepare('SELECT domains FROM tah_maker WHERE slug=?').bind(slug).first();
+    const list = m ? JSON.parse(m.domains || '[]') : [];
+    return ["'self'", ...list.map(x => 'https://' + x)].join(' ');
+  } catch { return "'self'"; }
+}
+// GET /api/tah/maker/<slug> → the maker's live houses
+async function handleMaker(env, slug) {
+  if (!SLUG_RE.test(slug)) return fail(404, 'not_found', 'No such page.');
+  const d = await db(env); await makerTable(env);
+  const m = await d.prepare('SELECT co FROM tah_maker WHERE slug=?').bind(slug).first();
+  if (!m) return fail(404, 'not_found', 'No such page.');
+  const { results } = await d.prepare("SELECT id, house, maker, gross FROM tah_jobs WHERE co=? AND status='published' AND paid=1 ORDER BY ts").bind(m.co).all();
+  const seen = new Set(), houses = [];
+  let brand = null, maker = '';
+  for (const r of results) {
+    let k = houseSlug(r.house), i = 2; while (seen.has(k)) k = houseSlug(r.house) + '-' + i++; seen.add(k);
+    const res = (await env.TAHKV.get(`job/${r.id}/out/result.json`, 'json')) || {};
+    if (res.brand && res.brand.use !== false) brand = res.brand;
+    maker = r.maker || maker;
+    houses.push({ id: r.id, house: r.house, slug: k, area: (res.checks && res.checks.area && res.checks.area.model_gross) || r.gross || null, model: `/api/tah/model/${r.id}.glb` });
+  }
+  return new Response(JSON.stringify({ ok: true, slug, maker, brand, houses }), { headers: { 'content-type': 'application/json', 'cache-control': 'no-store' } });
+}
 
 // ---- one free house per company (Eva 10.–11.12) -------------------------------------------------------------
 // company = e-mail domain; on a free-mail domain, the exact address. house = name without case or spaces.
@@ -652,7 +716,7 @@ async function handleAdmin(request, env, ctx, parts, buildMime) {
 // ---- router ---------------------------------------------------------------------------------------
 export async function handleTah(request, env, ctx, url, buildMime) {
   const p = url.pathname.replace(/^\/api\/tah\/?/, '').split('/').filter(Boolean).map(decodeURIComponent);
-  const h = { db, companyKey, makerHtml, mailEva: (e, subject, text) => mailEva(e, buildMime, subject, text) };   // for tahpay.js
+  const h = { db, companyKey, makerHtml, makerOf, setDomains, houseSlug, mailEva: (e, subject, text) => mailEva(e, buildMime, subject, text) };   // for tahpay.js
   try {
     switch (p[0]) {
       case 'read': return await handleRead(request, env);
@@ -672,6 +736,9 @@ export async function handleTah(request, env, ctx, url, buildMime) {
       case 'session': return await handleSession(request, env);
       case 'account': return await handleAccount(request, env, h);
       case 'portal': return await handlePortal(request, env, h);
+      case 'maker': return await handleMaker(env, p[1] || '');
+      case 'domains': return await handleDomains(request, env, h);
+      case 'instructions': return await handleInstructions(request, env, ctx, h);
     }
   } catch (e) {
     console.error('tah', e && e.stack || e);

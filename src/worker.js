@@ -1,7 +1,7 @@
 // Second Sun — serves the static site, asks AI follow-up questions and e-mails inquiries (with attachments).
 import { EmailMessage } from 'cloudflare:email';
 import { handleEvent, handleLog, logArPage, evaCookie, dailyMail } from './hvlog.js';
-import { handleTah } from './tah.js';
+import { handleTah, frameAncestors } from './tah.js';
 
 const json = (obj, status = 200) => new Response(JSON.stringify(obj), { status, headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' } });
 const clean = (v, max) => String(v == null ? '' : v).replace(/\r/g, '').replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F]/g, '').slice(0, max).trim();
@@ -355,7 +355,10 @@ async function handleTryAHouse(request, env, ctx, url) {
   }
   if (url.pathname.startsWith('/api/tah/')) return handleTah(request, env, ctx, url, buildMime);   // src/tah.js
   // tryahouse.com/h/<id>: every house page is the same static page (tryahouse/h/index.html), the id is read by its script
-  const path = /^\/h\/[a-z0-9]{8,12}\/?$/.test(url.pathname) ? '/h/' : url.pathname;
+  // tryahouse.com/m/<slug>/: the maker's page for their website (all live houses), the same static page in maker mode
+  const mk = url.pathname.match(/^\/m\/([a-z0-9]{6,12})\/?$/);
+  if (mk && !url.pathname.endsWith('/')) return Response.redirect(`https://tryahouse.com/m/${mk[1]}/` + url.search, 301);
+  const path = /^\/h\/[a-z0-9]{8,12}\/?$/.test(url.pathname) || mk ? '/h/' : url.pathname;
   const isFile = (path.split('/').pop() || '').includes('.');
   const upstream = await fetch('https://avatarapps.github.io/homeview/tryahouse' + path + (path === url.pathname ? url.search : ''),
                                { cf: { cacheTtl: 300, cacheEverything: true } });
@@ -366,6 +369,8 @@ async function handleTryAHouse(request, env, ctx, url) {
   out.headers.set('x-content-type-options', 'nosniff');
   out.headers.set('referrer-policy', 'strict-origin-when-cross-origin');
   out.headers.set('strict-transport-security', 'max-age=31536000');
+  // iframes: only the maker's page, and only on the maker's own domains (previews and everything else: this site only)
+  if (!isFile) out.headers.set('content-security-policy', 'frame-ancestors ' + (mk ? await frameAncestors(env, mk[1]) : "'self'"));
   return out;
 }
 

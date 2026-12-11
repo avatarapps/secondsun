@@ -269,7 +269,52 @@ export async function handleAccount(request, env, h) {
   const acct = await d.prepare('SELECT houses, period, status, ends, install FROM tah_acct WHERE email=? OR co=? ORDER BY updated DESC LIMIT 1').bind(email, co).first();
   const { results } = await d.prepare("SELECT id, house, status, pub, paid, ts FROM tah_jobs WHERE co=? AND status NOT IN ('replaced','extra') ORDER BY ts").bind(co).all();
   const houses = results.map(r => ({ id: r.id, house: r.house, live: !!r.paid, state: r.paid ? 'live' : r.status === 'published' ? 'preview' : r.status === 'review' || r.status === 'queued' || r.status === 'working' ? 'in the works' : r.status }));
-  return json({ ok: true, email, plan: acct || null, houses });
+  const m = await h.makerOf(env, co);
+  const page = `${SITE}/m/${m.slug}/`;
+  const live = results.filter(r => r.paid);
+  return json({ ok: true, email, plan: acct || null, houses, site: { page, domains: m.domains, snippet: snippet(m.slug),
+    links: live.map(r => ({ house: r.house, url: page + '#' + h.houseSlug(r.house) })) } });
+}
+
+// ---- on the maker's website ------------------------------------------------------------------------------------
+export const snippet = (slug) =>
+  `<iframe src="${SITE}/m/${slug}/" title="Our houses in 3D" style="width:100%;height:85vh;min-height:560px;border:0" allow="xr-spatial-tracking; fullscreen; clipboard-write" loading="lazy"></iframe>\n` +
+  `<p style="margin:6px 0 0;font:12px/1.4 sans-serif;text-align:right"><a href="${SITE}/?ref=${slug}" target="_blank" rel="noopener">Made with Try a House</a></p>`;
+const GUIDES = [
+  ['WordPress', 'Edit the page, add a “Custom HTML” block, paste the code, then Update.'],
+  ['Wix', 'Add → Embed Code → Embed HTML, paste the code, stretch it to full width and about 800 px high, then Publish.'],
+  ['Squarespace', 'Edit the page, add a Code block, paste the code, then Save. If your plan has no Code block, use the link instead.'],
+  ['Webflow', 'Add a Code Embed element, paste the code, Save & Close, then Publish.'],
+];
+// POST /api/tah/domains {domains: [...]} (session) → where the configurator may be embedded
+export async function handleDomains(request, env, h) {
+  const email = await sessionEmail(request, env);
+  if (!email) return fail(401, 'signin', 'Please sign in.');
+  let b; try { b = await request.json(); } catch { return fail(400, 'bad', 'Could not read the request.'); }
+  const list = Array.isArray(b.domains) ? b.domains : String(b.domains || '').split(/[\s,]+/);
+  return json({ ok: true, domains: await h.setDomains(env, h.companyKey(email), list) });
+}
+// POST /api/tah/instructions {to} (session) → the code, the link and four short guides by e-mail (e.g. to their web person)
+export async function handleInstructions(request, env, ctx, h) {
+  const email = await sessionEmail(request, env);
+  if (!email) return fail(401, 'signin', 'Please sign in.');
+  let b; try { b = await request.json(); } catch { return fail(400, 'bad', 'Could not read the request.'); }
+  const to = String(b.to || '').trim();
+  if (!EMAIL_RE.test(to)) return fail(400, 'email', 'Please check the e-mail address.');
+  if (!env.MAKER_EMAIL) return fail(503, 'not_configured', 'Sending is not set up.');
+  const slot = `rl/instr/${email}/${new Date().toISOString().slice(0, 10)}`, n = Number(await env.TAHKV.get(slot) || 0);
+  if (n >= 10) return fail(429, 'rate', 'Too many e-mails today.');
+  await env.TAHKV.put(slot, String(n + 1), { expirationTtl: 172800 });
+  const m = await h.makerOf(env, h.companyKey(email)), code = snippet(m.slug), page = `${SITE}/m/${m.slug}/`;
+  const esc = (t) => String(t).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
+  const text = [`${email} asked us to send you how to put their houses on their website.`, '',
+    'Paste once. Every new house and every change appears on its own.', '', 'The code:', '', code, '',
+    `Or link a button to: ${page}`, '', ...GUIDES.map(([k, v]) => `${k}: ${v}`), '', 'Questions? Reply to this e-mail.', '', 'Try a House · tryahouse.com'].join('\n');
+  const html = h.makerHtml('Your website', 'next', `${esc(email)} asked us to send you how to put their houses on their website. Paste once. Every new house and every change appears on its own.<br><br>
+<b>The code</b><br><code style="display:block;white-space:pre-wrap;word-break:break-all;background:#F6F4EF;border:1px solid #C9C5BA;padding:12px;font-size:12px;color:#1B1D1C">${esc(code)}</code><br>
+Or link a button to:<br><a href="${page}" style="color:#A5532E">${page}</a><br><br>${GUIDES.map(([k, v]) => `<b>${k}</b> · ${esc(v)}`).join('<br>')}<br><br>Questions? Reply to this e-mail.`);
+  await env.MAKER_EMAIL.send({ from: { email: 'hello@tryahouse.com', name: 'Try a House' }, to, replyTo: email, subject: 'How to put the houses on the website', text, html });
+  return json({ ok: true });
 }
 // POST /api/tah/portal (Bearer session) → {url} of the Stripe Billing Portal
 export async function handlePortal(request, env, h) {
