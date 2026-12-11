@@ -16,7 +16,9 @@
 // Secrets: TAH_PIPE_TOKEN (same value in GitHub), GITHUB_DISPATCH_TOKEN (starts the GitHub job).
 import { EmailMessage } from 'cloudflare:email';
 import { handleCheckout, handleStripeHook, handleLogin, handleSession, handleAccount, handlePortal, handleDomains, handleInstructions, makeToken, readToken } from './tahpay.js';
-import { upsertContact, handleUnsub, handleOpen, hot, pixel, contacts, csv, followUps, contactTable } from './tahcrm.js';
+import { upsertContact, handleUnsub, handleOpen, hot, pixel, contacts, csv, followUps, contactTable, followList } from './tahcrm.js';
+import { coOf, handleDash, adminOverview, adminRequests, adminRequestDone, adminRequestImg, optsOf, brandWith, saveInquiry, seenOn, embedJs } from './tahdash.js';
+export { seenOn, embedJs };
 
 const json = (obj, status = 200) => new Response(JSON.stringify(obj), { status, headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' } });
 const fail = (status, error, message) => json({ ok: false, error, message }, status);
@@ -173,12 +175,15 @@ async function handleMaker(env, slug) {
   for (const r of results) {
     let k = houseSlug(r.house), i = 2; while (seen.has(k)) k = houseSlug(r.house) + '-' + i++; seen.add(k);
     const res = (await env.TAHKV.get(`job/${r.id}/out/result.json`, 'json')) || {};
-    if (res.brand && res.brand.use !== false) brand = res.brand;
+    if (res.brand) brand = res.brand;
     maker = r.maker || maker;
     const usdz = res.model_usdz && await clipOn(env) ? `https://tryahouse.com/api/tah/model/${r.id}.usdz` : undefined;   // result.json says the USDZ came
     houses.push({ id: r.id, house: r.house, slug: k, area: (res.checks && res.checks.area && res.checks.area.model_gross) || r.gross || null, model: `/api/tah/model/${r.id}.glb`, usdz });
   }
-  return new Response(JSON.stringify({ ok: true, slug, maker, brand, houses }), { headers: { 'content-type': 'application/json', 'cache-control': 'no-store' } });
+  const opts = await optsOf(env, m.co);
+  brand = brandWith(brand, opts);
+  let o; if (opts) { const { brand: _b, ...rest } = opts; o = rest; }
+  return new Response(JSON.stringify({ ok: true, slug, maker, brand, houses, opts: o }), { headers: { 'content-type': 'application/json', 'cache-control': 'no-store' } });
 }
 
 // ---- one free house per company (Eva 10.–11.12) -------------------------------------------------------------
@@ -503,7 +508,10 @@ async function handleHouse(request, env, id) {
     out.model = `/api/tah/model/${id}.glb`;
     if (res.model_usdz && await clipOn(env)) out.usdz = `https://tryahouse.com/api/tah/model/${id}.usdz`;
   }
-  if (res.brand && res.brand.use !== false) out.brand = res.brand;
+  const opts = await optsOf(env, row.co);
+  const brand = brandWith(res.brand, opts);
+  if (brand) out.brand = brand;
+  if (opts) { const { brand: _b, ...o } = opts; out.opts = o; }
   if (status !== 'live') {
     out.email = row.email;
     if (row.website) out.site = row.website;   // the maker's domain for the "on your website" picture
@@ -556,13 +564,14 @@ async function handleInquiry(request, env, ctx, id, buildMime) {
   if (!EMAIL_RE.test(email)) email = '';
   const name = line(meta.name);
   const rows = Array.isArray(meta.summary) ? meta.summary.slice(0, 20).map(r => line(r && r[0], 60) + ': ' + line(r && r[1])) : [];
-  const attachments = [];
+  const attachments = [], kept = [];
   let total = 0;
   for (const f of form.getAll('files').filter(f => f && typeof f === 'object' && f.size > 0).slice(0, 5)) {
     const ext = extOf(safeName(f.name)); if (!IMG[ext] || f.size > 10 * 1048576) continue;
     total += f.size; if (total > 15 * 1048576) break;
     const b = new Uint8Array(await f.arrayBuffer()); let bin = ''; for (let i = 0; i < b.length; i += 0x8000) bin += String.fromCharCode(...b.subarray(i, i + 0x8000));
     attachments.push({ content: btoa(bin), filename: safeName(f.name), type: IMG[ext], disposition: 'attachment' });
+    kept.push({ bytes: b, type: IMG[ext] });
   }
   const text = [`New inquiry for ${row.house} from tryahouse.com`, '', ...rows, '',
     `Name: ${name || '—'}`, `E-mail: ${email || '—'}`, `Phone: ${phone || '—'}`, `Plot: ${line(meta.plot, 300) || '—'}`,
@@ -574,6 +583,10 @@ async function handleInquiry(request, env, ctx, id, buildMime) {
     await env.MAKER_EMAIL.send({ from: { email: MAKER_FROM, name: 'Try a House' }, to: row.email, ...(email ? { replyTo: email } : {}),
       subject: `Inquiry: ${row.house}${name ? ' – ' + name : ''}`, text, ...(attachments.length ? { attachments } : {}) });
   } catch (e) { console.error('tah inquiry', e && (e.code || e.message)); return fail(502, 'send', 'Could not send. Please try again.'); }
+  try {
+    await saveInquiry(env, row, { name, email, phone, rows: Array.isArray(meta.summary) ? meta.summary.slice(0, 20).map(r => [line(r && r[0], 60), line(r && r[1])]) : [],
+      plot: line(meta.plot, 300), stage: line(meta.stage, 60), timing: line(meta.timing, 60), info: clean(meta.info, 4000) }, kept);
+  } catch (e) { console.error('tah inquiry save', e && e.message); }
   // Eva gets the signal, not the buyer's personal data (we only deliver it for the maker: DPA)
   ctx.waitUntil(mailEva(env, buildMime, `Try a House: PÄRING – ${row.maker}, ${row.house}`,
     `Ostja saatis maja lehelt päringu, see läks tootjale ${row.email}.\n\n${rows.join('\n')}\nKontakt: ${email ? 'e-post' : 'telefon'}${attachments.length ? ` · ${attachments.length} pilti` : ''}\n\nhttps://tryahouse.com/admin/#${id}`));
@@ -658,7 +671,7 @@ async function handleDone(request, env, ctx, id, buildMime) {
 }
 
 // ---- funnel events (visitors; no cookies: a random id per browser tab) ---------------------------------
-const EV_STEPS = new Set(['home', 'cta', 'start', 'attempt', 'fail', 'ok', 'h-open', 'h-ar', 'h-inquiry']);   // h-*: a buyer on a house page (d = job id)
+const EV_STEPS = new Set(['home', 'cta', 'start', 'attempt', 'fail', 'ok', 'h-open', 'h-design', 'h-ar', 'h-inquiry']);   // h-*: a buyer on a house page (d = job id)
 const EV_BOT = /bot|crawl|spider|headless|preview|scan|python|curl|wget|facebookexternalhit|slurp|lighthouse/i;
 async function evTable(env) { await db(env); }
 async function handleEv(request, env, ctx, buildMime) {
@@ -683,6 +696,18 @@ async function handleAdmin(request, env, ctx, parts, buildMime) {
   const g = await adminGuard(request, env); if (g) return g;
   const d = await db(env);
   const [what, id, ...rest] = parts;
+  const h = helpers(buildMime);
+  if (what === 'overview') return json(await adminOverview(env, h, followList));
+  if (what === 'requests') return json(await adminRequests(env, h));
+  if (what === 'request-img') return adminRequestImg(env, id || '');
+  if (what === 'request-done' && request.method === 'POST') return json(await adminRequestDone(env, h, await request.json().catch(() => ({}))));
+  // Eva opens a maker's dashboard as they see it (her Access login, not their e-mail)
+  if (what === 'as') {
+    const co = String(id || '').toLowerCase();
+    if (!co || !(await d.prepare('SELECT 1 FROM tah_jobs WHERE co=? LIMIT 1').bind(co).first())) return fail(404, 'not_found', 'No such maker.');
+    const owner = await d.prepare('SELECT lower(email) email FROM tah_jobs WHERE co=? ORDER BY ts LIMIT 1').bind(co).first();
+    return handleDash(request, env, ctx, h, { co, email: owner ? owner.email : co, admin: true }, rest);
+  }
   if (what === 'contacts') {
     const rows = await contacts(env);
     if (new URL(request.url).searchParams.get('csv')) return new Response('\ufeff' + csv(rows), { headers: { 'content-type': 'text/csv; charset=utf-8', 'content-disposition': `attachment; filename="tryahouse-contacts-${new Date().toISOString().slice(0, 10)}.csv"`, 'cache-control': 'no-store' } });
@@ -726,7 +751,7 @@ async function handleAdmin(request, env, ctx, parts, buildMime) {
   }
   if (what === 'file') {
     const key = `job/${id}/${rest.join('/')}`;
-    if (!/^job\/[a-z0-9]{12}\/(in|out)\/[^]+$/.test(key) || key.includes('..')) return fail(400, 'path', 'Bad path.');
+    if (!/^job\/[a-z0-9]{8,12}\/(in|out)\/[^]+$/.test(key) || key.includes('..')) return fail(400, 'path', 'Bad path.');
     const v = await env.TAHKV.get(key, 'arrayBuffer');
     if (!v) return fail(404, 'not_found', 'No such file.');
     const ext = extOf(key);
@@ -759,7 +784,7 @@ async function handleAdmin(request, env, ctx, parts, buildMime) {
 }
 
 // ---- router ---------------------------------------------------------------------------------------
-const helpers = (buildMime) => ({ db, companyKey, makerHtml, makerOf, setDomains, houseSlug, makeToken, readToken, hot,
+const helpers = (buildMime) => ({ db, companyKey, coOf, makerHtml, makerOf, setDomains, houseSlug, makeToken, readToken, hot,
   mailEva: (e, subject, text) => mailEva(e, buildMime, subject, text) });
 // daily cron (worker.js): follow-up mails to makers in their preview (off until TAH_FOLLOWUP = "on")
 export async function tahDaily(env, buildMime) { await db(env); await followUps(env, helpers(buildMime)); }
@@ -786,6 +811,20 @@ export async function handleTah(request, env, ctx, url, buildMime) {
       case 'account': return await handleAccount(request, env, h);
       case 'portal': return await handlePortal(request, env, h);
       case 'maker': return await handleMaker(env, p[1] || '');
+      case 'thumb': {   // a picture of the house for the dashboard (drawn there once, see tahdash.js)
+        const id = String(p[1] || '').replace(/\.jpg$/, '');
+        if (!ID_RE.test(id)) return fail(404, 'not_found', 'No such picture.');
+        const v = await env.TAHKV.get(`job/${id}/out/thumb.jpg`, 'arrayBuffer');
+        if (!v) return fail(404, 'not_found', 'No such picture.');
+        return new Response(v, { headers: { 'content-type': 'image/jpeg', 'cache-control': 'public, max-age=86400' } });
+      }
+      case 'dash': {   // the maker's dashboard (Bearer session)
+        const a = request.headers.get('authorization') || '';
+        const email = a.startsWith('Bearer ') ? await readToken(env, 's', a.slice(7)) : null;
+        const co = email && await coOf(env, h, email);
+        if (!co) return fail(401, 'signin', 'Please sign in.');
+        return await handleDash(request, env, ctx, h, { email: email.toLowerCase(), co, admin: false }, p.slice(1));
+      }
       case 'unsub': return await handleUnsub(request, env, h);
       case 'o': return await handleOpen(env, p[1] || '');
       case 'domains': return await handleDomains(request, env, h);

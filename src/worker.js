@@ -1,7 +1,7 @@
 // Second Sun — serves the static site, asks AI follow-up questions and e-mails inquiries (with attachments).
 import { EmailMessage } from 'cloudflare:email';
 import { handleEvent, handleLog, logArPage, evaCookie, dailyMail } from './hvlog.js';
-import { handleTah, frameAncestors, tahDaily } from './tah.js';
+import { handleTah, frameAncestors, tahDaily, seenOn, embedJs } from './tah.js';
 const TAH_CRON = '17 8 * * *';   // Try a House follow-ups, 10:17 in Tallinn (winter)
 
 const json = (obj, status = 200) => new Response(JSON.stringify(obj), { status, headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' } });
@@ -367,7 +367,15 @@ async function handleTryAHouse(request, env, ctx, url) {
   }
   // tryahouse.com/h/<id>: every house page is the same static page (tryahouse/h/index.html), the id is read by its script
   // tryahouse.com/m/<slug>/: the maker's page for their website (all live houses), the same static page in maker mode
+  // tryahouse.com/e/<slug>.js: the one line a maker pastes on their site (puts /m/<slug>/ there); tells us where it runs
+  const em = url.pathname.match(/^\/e\/([a-z0-9]{6,12})\.js$/);
+  if (em) {
+    const ref = request.headers.get('referer');
+    if (ref) ctx.waitUntil(seenOn(env, em[1], ref).catch(() => {}));
+    return new Response(embedJs(em[1]), { headers: { 'content-type': 'application/javascript; charset=utf-8', 'cache-control': 'public, max-age=300', 'access-control-allow-origin': '*' } });
+  }
   const mk = url.pathname.match(/^\/m\/([a-z0-9]{6,12})\/?$/);
+  if (mk && request.headers.get('referer')) ctx.waitUntil(seenOn(env, mk[1], request.headers.get('referer')).catch(() => {}));
   if (mk && !url.pathname.endsWith('/')) return Response.redirect(`https://tryahouse.com/m/${mk[1]}/` + url.search, 301);
   const mkFile = url.pathname.match(/^\/m\/[a-z0-9]{6,12}\/(client\.js)$/);   // the configurator loads ./client.js next to the page
   const path = /^\/h\/[a-z0-9]{8,12}\/?$/.test(url.pathname) || mk ? '/h/' : mkFile ? '/h/' + mkFile[1] : url.pathname;

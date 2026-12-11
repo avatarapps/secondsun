@@ -120,9 +120,13 @@ async function acctTable(env) {
 
 // the company's houses are live while the plan is active; the oldest ones first, up to the plan's number
 async function syncPaid(env, co, houses, active) {
-  await env.HVLOG.prepare('UPDATE tah_jobs SET paid=NULL WHERE co=?').bind(co).run();
-  if (!active) return;
-  await env.HVLOG.prepare(`UPDATE tah_jobs SET paid=1 WHERE id IN (SELECT id FROM tah_jobs WHERE co=? AND status='published' ORDER BY ts LIMIT ?)`).bind(co, houses).run();
+  const d = env.HVLOG;
+  if (!active) { await d.prepare('UPDATE tah_jobs SET paid=NULL WHERE co=?').bind(co).run(); return; }
+  let offCol = true; try { await d.prepare('SELECT off FROM tah_jobs LIMIT 1').first(); } catch { offCol = false; }
+  const on = (await d.prepare("SELECT id FROM tah_jobs WHERE co=? AND paid=1 ORDER BY ts").bind(co).all()).results.map(r => r.id);
+  for (const id of on.slice(houses)) await d.prepare('UPDATE tah_jobs SET paid=NULL WHERE id=?').bind(id).run();
+  const room = houses - Math.min(on.length, houses);
+  if (room > 0) await d.prepare(`UPDATE tah_jobs SET paid=1 WHERE id IN (SELECT id FROM tah_jobs WHERE co=? AND status='published' AND paid IS NULL${offCol ? ' AND off IS NULL' : ''} ORDER BY ts LIMIT ?)`).bind(co, room).run();
 }
 
 // ---- sign-in tokens (HMAC, nothing stored) ----------------------------------------------------------------------
@@ -161,7 +165,7 @@ export async function handleCheckout(request, env, h) {
     const row = await d.prepare('SELECT email, co, house FROM tah_jobs WHERE id=?').bind(b.id).first();
     if (!row) return fail(404, 'not_found', 'No such house.');
     ({ email, co, house } = row);
-  } else if (sess) { email = sess; co = h.companyKey(sess); }
+  } else if (sess) { email = sess; co = (await h.coOf(env, h, sess)) || h.companyKey(sess); }
   else return fail(400, 'who', 'Sign in or open your house first.');
   const acct = await d.prepare('SELECT * FROM tah_acct WHERE email=?').bind(email.toLowerCase()).first();
   if (acct && acct.sub && ['active', 'trialing', 'past_due'].includes(acct.status)) return json({ ok: true, url: SITE + '/account/', already: true });
@@ -243,7 +247,8 @@ export async function handleLogin(request, env, ctx, h) {
   const n = Number(await env.TAHKV.get(slot) || 0);
   if (n >= 6) return fail(429, 'rate', 'Too many requests. Please try again later.');
   await env.TAHKV.put(slot, String(n + 1), { expirationTtl: 7200 });
-  const known = await d.prepare('SELECT 1 FROM tah_jobs WHERE lower(email)=? UNION SELECT 1 FROM tah_acct WHERE email=? LIMIT 1').bind(email, email).first();
+  const co = await h.coOf(env, h, email);
+  const known = co && await d.prepare('SELECT 1 FROM tah_jobs WHERE lower(email)=? OR co=? UNION SELECT 1 FROM tah_acct WHERE email=? LIMIT 1').bind(email, co, email).first();
   if (known && env.MAKER_EMAIL) {
     const link = `${SITE}/account/#t=${await makeToken(env, 'l', email, 3600e3)}`;
     ctx.waitUntil(env.MAKER_EMAIL.send({ from: { email: 'hello@tryahouse.com', name: 'Try a House' }, to: email,
@@ -266,7 +271,8 @@ export async function handleAccount(request, env, h) {
   const email = await sessionEmail(request, env);
   if (!email) return fail(401, 'signin', 'Please sign in.');
   const d = await h.db(env); await acctTable(env);
-  const co = h.companyKey(email);
+  const co = await h.coOf(env, h, email);
+  if (!co) return fail(401, 'signin', 'Please sign in.');
   const acct = await d.prepare('SELECT houses, period, status, ends, install FROM tah_acct WHERE email=? OR co=? ORDER BY updated DESC LIMIT 1').bind(email, co).first();
   const { results } = await d.prepare("SELECT id, house, status, pub, paid, ts FROM tah_jobs WHERE co=? AND status NOT IN ('replaced','extra') ORDER BY ts").bind(co).all();
   const houses = results.map(r => ({ id: r.id, house: r.house, live: !!r.paid, state: r.paid ? 'live' : r.status === 'published' ? 'preview' : r.status === 'review' || r.status === 'queued' || r.status === 'working' ? 'in the works' : r.status }));
@@ -278,7 +284,8 @@ export async function handleAccount(request, env, h) {
 }
 
 // ---- on the maker's website ------------------------------------------------------------------------------------
-export const snippet = (slug) =>
+export const snippet = (slug) => `<script src="${SITE}/e/${slug}.js" async></script>`;
+export const iframeSnippet = (slug) =>
   `<iframe src="${SITE}/m/${slug}/" title="Our houses in 3D" style="width:100%;height:85vh;min-height:560px;border:0" allow="xr-spatial-tracking; fullscreen; clipboard-write" loading="lazy"></iframe>\n` +
   `<p style="margin:6px 0 0;font:12px/1.4 sans-serif;text-align:right"><a href="${SITE}/?ref=${slug}" target="_blank" rel="noopener">Made with Try a House</a></p>`;
 const GUIDES = [
@@ -293,7 +300,8 @@ export async function handleDomains(request, env, h) {
   if (!email) return fail(401, 'signin', 'Please sign in.');
   let b; try { b = await request.json(); } catch { return fail(400, 'bad', 'Could not read the request.'); }
   const list = Array.isArray(b.domains) ? b.domains : String(b.domains || '').split(/[\s,]+/);
-  return json({ ok: true, domains: await h.setDomains(env, h.companyKey(email), list) });
+  const co = await h.coOf(env, h, email); if (!co) return fail(401, 'signin', 'Please sign in.');
+  return json({ ok: true, domains: await h.setDomains(env, co, list) });
 }
 // POST /api/tah/instructions {to} (session) → the code, the link and four short guides by e-mail (e.g. to their web person)
 export async function handleInstructions(request, env, ctx, h) {
@@ -306,7 +314,8 @@ export async function handleInstructions(request, env, ctx, h) {
   const slot = `rl/instr/${email}/${new Date().toISOString().slice(0, 10)}`, n = Number(await env.TAHKV.get(slot) || 0);
   if (n >= 10) return fail(429, 'rate', 'Too many e-mails today.');
   await env.TAHKV.put(slot, String(n + 1), { expirationTtl: 172800 });
-  const m = await h.makerOf(env, h.companyKey(email)), code = snippet(m.slug), page = `${SITE}/m/${m.slug}/`;
+  const co = await h.coOf(env, h, email); if (!co) return fail(401, 'signin', 'Please sign in.');
+  const m = await h.makerOf(env, co), code = snippet(m.slug), page = `${SITE}/m/${m.slug}/`;
   const esc = (t) => String(t).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
   const text = [`${email} asked us to send you how to put their houses on their website.`, '',
     'Paste once. Every new house and every change appears on its own.', '', 'The code:', '', code, '',

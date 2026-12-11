@@ -134,3 +134,32 @@ export async function followUps(env, h) {
     }
   }
 }
+
+// ---- Eva's overview: which follow-up each maker in a preview gets today (the same rules as followUps) -------------------
+export async function followList(env) {
+  await contactTable(env);
+  const d = env.HVLOG, now = Date.now(), out = [];
+  const { results } = await d.prepare(`SELECT j.id, j.maker, j.house, j.email, j.pub, j.co, c.unsub, c.replied, c.mails FROM tah_jobs j
+    LEFT JOIN tah_contact c ON c.email = lower(j.email) WHERE j.status='published' AND j.pub IS NOT NULL AND (j.paid IS NULL OR j.paid=0)
+    AND j.ip <> 'token' AND j.pub > ? ORDER BY j.pub`).bind(now - 12 * DAY).all();
+  const { results: ar } = await d.prepare("SELECT d, COUNT(*) n FROM tah_ev WHERE s='h-ar' GROUP BY d").all();
+  const arBy = Object.fromEntries(ar.map(r => [r.d, r.n]));
+  for (const j of results) {
+    let paid = null; try { paid = await d.prepare("SELECT 1 FROM tah_acct WHERE co=? AND status IN ('active','trialing','past_due')").bind(j.co).first(); } catch {}
+    if (paid) continue;
+    const age = Math.floor((now - j.pub) / DAY);
+    let mail = '';
+    if (j.unsub) mail = 'Stopped · unsubscribed';
+    else if (j.replied) mail = 'Stopped · replied';
+    else for (const [kind, f] of Object.entries(FOLLOW)) {
+      if (age < f.day || age > f.day + 1) continue;
+      if (await env.TAHKV.get(`job/${j.id}/out/mail-${kind}`)) continue;
+      if (f.onlyIfNoAR && arBy[j.id]) continue;
+      mail = `Day ${f.day}` + (kind === 'd6' ? ' · ends tomorrow' : kind === 'd9' ? ' · ended' : '');
+      break;
+    }
+    if (!mail) continue;
+    out.push({ id: j.id, who: j.maker, house: j.house, mail, ar: arBy[j.id] || 0 });
+  }
+  return out;
+}
