@@ -369,7 +369,8 @@ async function handleTryAHouse(request, env, ctx, url) {
   // tryahouse.com/m/<slug>/: the maker's page for their website (all live houses), the same static page in maker mode
   const mk = url.pathname.match(/^\/m\/([a-z0-9]{6,12})\/?$/);
   if (mk && !url.pathname.endsWith('/')) return Response.redirect(`https://tryahouse.com/m/${mk[1]}/` + url.search, 301);
-  const path = /^\/h\/[a-z0-9]{8,12}\/?$/.test(url.pathname) || mk ? '/h/' : url.pathname;
+  const mkFile = url.pathname.match(/^\/m\/[a-z0-9]{6,12}\/(client\.js)$/);   // the configurator loads ./client.js next to the page
+  const path = /^\/h\/[a-z0-9]{8,12}\/?$/.test(url.pathname) || mk ? '/h/' : mkFile ? '/h/' + mkFile[1] : url.pathname;
   const isFile = (path.split('/').pop() || '').includes('.');
   const upstream = await fetch('https://avatarapps.github.io/homeview/tryahouse' + path + (path === url.pathname ? url.search : ''),
                                { cf: { cacheTtl: 300, cacheEverything: true } });
