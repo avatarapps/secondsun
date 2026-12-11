@@ -155,7 +155,7 @@ const MAKER_MAIL = {
     html: makerHtml(house, 'ready', `See ${escH(house)} in 3D and on your own plot:`, { href: link, label: `See ${house}` }),
   }),
 };
-const houseLink = (id, okey) => `https://tryahouse.com/h/${id}` + (okey ? `?o=${okey}` : '');
+const houseLink = (id) => `https://tryahouse.com/h/${id}`;   // one link for the maker and everyone they share it with
 async function mailMaker(env, kind, row, id, extra) {
   if (env.TAH_MAKER_MAIL !== 'on' || !env.MAKER_EMAIL || !MAKER_MAIL[kind] || row.ip === TRUSTED_IP || !EMAIL_RE.test(row.email || '')) return;
   if (kind === 'fix' && env.TAH_FIX_MAIL !== 'on') return;
@@ -386,19 +386,20 @@ async function houseState(env, d, row, id) {
 }
 async function handleHouse(request, env, id) {
   if (!ID_RE.test(id)) return fail(404, 'not_found', 'No such house.');
-  const d = await db(env), key = new URL(request.url).searchParams.get('o') || '';
+  const d = await db(env);
   let row = await d.prepare('SELECT * FROM tah_jobs WHERE id=?').bind(id).first();
   if (!row) return fail(404, 'not_found', 'No such house.');
   if (row.status === 'replaced') {   // an older version from before files were merged: the newest job of the same house
     const next = await d.prepare("SELECT id FROM tah_jobs WHERE co=? AND hk=? AND status<>'replaced' ORDER BY ts DESC LIMIT 1").bind(row.co, row.hk).first();
     if (next) return json({ ok: true, status: 'moved', id: next.id });
   }
-  const owner = ownerOk(row, key) || tokenOk(request, env);
+  // one link, one page: everyone who has it sees the same preview (bar, note, where inquiries go)
   const { res, status, ends } = await houseState(env, d, row, id);
-  const out = { ok: true, id, house: row.house, maker: row.maker, status, owner, area: row.gross || null };
-  if (status === 'ready' || status === 'live') out.model = `/api/tah/model/${id}.glb` + (owner && row.okey ? `?o=${row.okey}` : '');
+  const area = (res.checks && res.checks.area && res.checks.area.model_gross) || row.gross || null;
+  const out = { ok: true, id, house: row.house, maker: row.maker, status, area };
+  if (status === 'ready' || status === 'live') out.model = `/api/tah/model/${id}.glb`;
   if (res.brand && res.brand.use !== false) out.brand = res.brand;
-  if (owner) {
+  if (status !== 'live') {
     out.email = row.email;
     if (ends) out.trial = { ends, days: Math.max(0, Math.ceil((ends - Date.now()) / 864e5)) };
     if (status === 'fix') out.fix = Array.isArray(res.maker_fix) ? res.maker_fix : [];
@@ -414,7 +415,7 @@ async function handleAdd(request, env, ctx, id, buildMime) {
   if (request.method !== 'POST') return fail(405, 'method', 'POST only.');
   if (!ID_RE.test(id)) return fail(404, 'not_found', 'No such house.');
   const d = await db(env), row = await d.prepare('SELECT id, maker, house, email, okey FROM tah_jobs WHERE id=?').bind(id).first();
-  if (!row || !ownerOk(row, new URL(request.url).searchParams.get('o'))) return fail(404, 'not_found', 'No such house.');
+  if (!row) return fail(404, 'not_found', 'No such house.');   // the house link itself is the key (8 random characters)
   let form; try { form = await request.formData(); } catch { return fail(400, 'bad_form', 'Could not read the form.'); }
   const { kept, err } = await takeFiles(form);
   if (err) return err;
@@ -440,10 +441,14 @@ async function handleInquiry(request, env, ctx, id, buildMime) {
   await env.TAHKV.put(slot, String(n + 1), { expirationTtl: 7200 });
   let form, meta; try { form = await request.formData(); meta = JSON.parse(String(form.get('meta') || '')); } catch { return fail(400, 'form', 'Could not read the form.'); }
   if (clean(meta.website, 200)) return json({ ok: true });   // honeypot
-  const email = clean(meta.email, 200).trim();
-  if (!EMAIL_RE.test(email)) return fail(400, 'email', 'Please check the e-mail address.');
+  // one "Email or phone" field on the house page (meta.contact); the older form sends email and phone apart
   const line = (v, n = 200) => clean(v, n).replace(/\s+/g, ' ').trim();
-  const name = line(meta.name), phone = line(meta.phone, 60);
+  const contact = line(meta.contact, 200);
+  let email = clean(meta.email, 200).trim(), phone = line(meta.phone, 60);
+  if (contact) { if (EMAIL_RE.test(contact)) email = contact; else if (/^[+()\d][\d\s()+.\-]{5,}$/.test(contact)) phone = contact; }
+  if (!EMAIL_RE.test(email) && !phone) return fail(400, 'contact', 'Please add your e-mail or phone.');
+  if (!EMAIL_RE.test(email)) email = '';
+  const name = line(meta.name);
   const rows = Array.isArray(meta.summary) ? meta.summary.slice(0, 20).map(r => line(r && r[0], 60) + ': ' + line(r && r[1])) : [];
   const attachments = [];
   let total = 0;
@@ -454,13 +459,13 @@ async function handleInquiry(request, env, ctx, id, buildMime) {
     attachments.push({ content: btoa(bin), filename: safeName(f.name), type: IMG[ext], disposition: 'attachment' });
   }
   const text = [`New inquiry for ${row.house} from tryahouse.com`, '', ...rows, '',
-    `Name: ${name || '—'}`, `E-mail: ${email}`, `Phone: ${phone || '—'}`, `Plot: ${line(meta.plot, 300) || '—'}`,
+    `Name: ${name || '—'}`, `E-mail: ${email || '—'}`, `Phone: ${phone || '—'}`, `Plot: ${line(meta.plot, 300) || '—'}`,
     `Stage: ${line(meta.stage, 60) || '—'}`, `When: ${line(meta.timing, 60) || '—'}`, '', clean(meta.info, 4000),
     attachments.length ? `Plot photos: ${attachments.map(a => a.filename).join(', ')}` : '', '',
-    `Reply to this e-mail to write to ${email} directly.`].join('\n');
+    email ? `Reply to this e-mail to write to ${email} directly.` : `Call or text ${phone} to answer.`].join('\n');
   if (!env.MAKER_EMAIL) return fail(503, 'not_configured', 'Sending is not set up.');
   try {
-    await env.MAKER_EMAIL.send({ from: { email: MAKER_FROM, name: 'Try a House' }, to: row.email, replyTo: email,
+    await env.MAKER_EMAIL.send({ from: { email: MAKER_FROM, name: 'Try a House' }, to: row.email, ...(email ? { replyTo: email } : {}),
       subject: `Inquiry: ${row.house}${name ? ' – ' + name : ''}`, text, ...(attachments.length ? { attachments } : {}) });
   } catch (e) { console.error('tah inquiry', e && (e.code || e.message)); return fail(502, 'send', 'Could not send. Please try again.'); }
   ctx.waitUntil(mailEva(env, buildMime, `Try a House: PÄRING – ${row.maker}, ${row.house}`,
