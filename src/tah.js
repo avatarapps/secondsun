@@ -74,16 +74,27 @@ const extOf = (n) => (n.split('.').pop() || '').toLowerCase();
 let schemaDone = false;
 async function db(env) {
   if (schemaDone) return env.HVLOG;
-  await env.HVLOG.exec("CREATE TABLE IF NOT EXISTS tah_jobs (id TEXT PRIMARY KEY, ts INTEGER, updated INTEGER, maker TEXT, house TEXT, email TEXT, note TEXT, gross REAL, files TEXT, status TEXT, reasons TEXT, runs INTEGER DEFAULT 0, ip TEXT, src TEXT)");
+  await env.HVLOG.exec("CREATE TABLE IF NOT EXISTS tah_jobs (id TEXT PRIMARY KEY, ts INTEGER, updated INTEGER, maker TEXT, house TEXT, email TEXT, note TEXT, gross REAL, files TEXT, status TEXT, reasons TEXT, runs INTEGER DEFAULT 0, ip TEXT, src TEXT, co TEXT, hk TEXT)");
   await env.HVLOG.exec('CREATE TABLE IF NOT EXISTS tah_ev (ts INTEGER, v TEXT, s TEXT, d TEXT, p TEXT, ref TEXT, country TEXT, src TEXT)');
-  for (const t of ['tah_jobs', 'tah_ev']) {   // tables made before src existed
+  for (const [t, cs] of [['tah_jobs', ['src', 'co', 'hk']], ['tah_ev', ['src']]]) {   // tables made before these columns existed
     const cols = (await env.HVLOG.prepare(`PRAGMA table_info(${t})`).all()).results.map(c => c.name);
-    if (!cols.includes('src')) await env.HVLOG.exec(`ALTER TABLE ${t} ADD COLUMN src TEXT`);
+    for (const c of cs) if (!cols.includes(c)) await env.HVLOG.exec(`ALTER TABLE ${t} ADD COLUMN ${c} TEXT`);
   }
   schemaDone = true;
   return env.HVLOG;
 }
 const REF_RE = /^[a-z0-9_-]{1,40}$/;
+
+// ---- one free house per company (Eva 10.–11.12) -------------------------------------------------------------
+// company = e-mail domain; on a free-mail domain, the exact address. house = name without case or spaces.
+// Same company + same house name again = a new version of that house (replaces the earlier job).
+// Same company + another house = "2. maja soov": drawings kept, nothing built, Eva gets a mail. Token uploads are exempt.
+const FREE_MAIL = new Set(('gmail.com googlemail.com outlook.com hotmail.com hotmail.co.uk live.com msn.com icloud.com me.com mac.com ' +
+  'yahoo.com yahoo.co.uk ymail.com aol.com proton.me protonmail.com pm.me gmx.com gmx.de gmx.net web.de mail.com zoho.com ' +
+  'yandex.ru yandex.com mail.ru inbox.lv hot.ee mail.ee online.ee neti.ee suomi24.fi luukku.com kolumbus.fi fastmail.com hey.com').split(' '));
+const companyKey = (email) => { const e = String(email || '').trim().toLowerCase(), dom = e.split('@')[1] || ''; return FREE_MAIL.has(dom) ? e : dom; };
+const houseKey = (h) => String(h || '').toLowerCase().replace(/\s+/g, '');
+const HOLDS_FREE = "('queued','working','ready','review','published')";
 async function ipKey(request) {
   const ip = request.headers.get('cf-connecting-ip') || 'unknown';
   const day = new Date().toISOString().slice(0, 10);
@@ -279,14 +290,27 @@ async function handleUpload(request, env, ctx, buildMime) {
     ]);
     if ((mine && mine.n >= PER_IP_DAY) || (all && all.n >= ALL_DAY)) return fail(429, 'busy', 'We have many houses in the works today. Please try again tomorrow.');
   }
-  const id = newId();
+  const id = newId(), co = companyKey(email), hk = houseKey(house);
+  let extraOf = null, replaces = [];
+  if (!trusted) {
+    const prev = (await d.prepare(`SELECT id, house, hk FROM tah_jobs WHERE co=? AND ip<>? AND status IN ${HOLDS_FREE} ORDER BY ts DESC`).bind(co, TRUSTED_IP).all()).results;
+    replaces = prev.filter(r => (r.hk || houseKey(r.house)) === hk).map(r => r.id);
+    if (!replaces.length && prev.length) extraOf = prev[0];
+  }
   for (const f of kept) await env.TAHKV.put(`job/${id}/in/${f.name}`, f.bytes);
   const job = { maker, house, files: kept.map(f => f.name) };
   if (gross > 0 && gross < 5000) job.gross_m2 = gross;
   if (note) job.note = note;
   await env.TAHKV.put(`job/${id}/in/job.json`, JSON.stringify(job, null, 1));
-  await d.prepare('INSERT INTO tah_jobs (id, ts, updated, maker, house, email, note, gross, files, status, runs, ip, src) VALUES (?,?,?,?,?,?,?,?,?,?,0,?,?)')
-    .bind(id, Date.now(), Date.now(), maker, house, email, note, job.gross_m2 || null, JSON.stringify(kept.map(f => ({ name: f.name, size: f.bytes.length }))), 'queued', ip, src).run();
+  await d.prepare('INSERT INTO tah_jobs (id, ts, updated, maker, house, email, note, gross, files, status, runs, ip, src, co, hk, reasons) VALUES (?,?,?,?,?,?,?,?,?,?,0,?,?,?,?,?)')
+    .bind(id, Date.now(), Date.now(), maker, house, email, note, job.gross_m2 || null, JSON.stringify(kept.map(f => ({ name: f.name, size: f.bytes.length }))),
+      extraOf ? 'extra' : 'queued', ip, src, co, hk, extraOf ? JSON.stringify([`2. maja soov: tasuta maja on „${extraOf.house}“`]) : null).run();
+  if (extraOf) {
+    ctx.waitUntil(mailEva(env, buildMime, `2. maja soov – ${maker}, ${email}, ${house}`,
+      `${maker} (${email}) laadis üles teise maja „${house}“. Tasuta maja on „${extraOf.house}“.\nJoonised on salvestatud, mudelit ei tehtud.\n${note ? 'Märkus: ' + note + '\n' : ''}\nJärjekord: https://tryahouse.com/admin/#${id}`));
+    return json({ ok: true, id, extra: true, free: { id: extraOf.id, house: extraOf.house } });
+  }
+  if (replaces.length) await d.prepare(`UPDATE tah_jobs SET status='replaced', updated=? WHERE id IN (${replaces.map(() => '?').join(',')})`).bind(Date.now(), ...replaces).run();
   ctx.waitUntil((async () => {
     const err = await startJob(env, id);
     if (trusted) return;
@@ -300,8 +324,17 @@ async function handleUpload(request, env, ctx, buildMime) {
 
 async function handleStatus(env, id) {
   if (!ID_RE.test(id)) return fail(404, 'not_found', 'No such job.');
-  const row = await (await db(env)).prepare('SELECT maker, house, status FROM tah_jobs WHERE id=?').bind(id).first();
+  const d = await db(env);
+  const row = await d.prepare('SELECT maker, house, status, co, hk FROM tah_jobs WHERE id=?').bind(id).first();
   if (!row) return fail(404, 'not_found', 'No such job.');
+  if (row.status === 'replaced') {   // an older version: send the page on to the newest one of the same house
+    const next = await d.prepare("SELECT id FROM tah_jobs WHERE co=? AND hk=? AND status<>'replaced' ORDER BY ts DESC LIMIT 1").bind(row.co, row.hk).first();
+    if (next) return json({ ok: true, status: 'moved', id: next.id });
+  }
+  if (row.status === 'extra') {
+    const free = await d.prepare(`SELECT id, house FROM tah_jobs WHERE co=? AND status IN ${HOLDS_FREE} ORDER BY ts DESC LIMIT 1`).bind(row.co).first();
+    return json({ ok: true, maker: row.maker, house: row.house, status: 'extra', free: free ? { id: free.id, house: free.house } : null });
+  }
   // the manufacturer sees the house only once it is published; everything before that is "working"
   const ready = row.status === 'published';
   return json({ ok: true, maker: row.maker, house: row.house, status: ready ? 'ready' : 'working', model: ready ? `/api/tah/model/${id}.glb` : null });
