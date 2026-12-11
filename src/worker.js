@@ -354,8 +354,10 @@ async function handleTryAHouse(request, env, ctx, url) {
     return Response.redirect(url.toString(), 301);
   }
   if (url.pathname.startsWith('/api/tah/')) return handleTah(request, env, ctx, url, buildMime);   // src/tah.js
-  const isFile = (url.pathname.split('/').pop() || '').includes('.');
-  const upstream = await fetch('https://avatarapps.github.io/homeview/tryahouse' + url.pathname + url.search,
+  // tryahouse.com/h/<id>: every house page is the same static page (tryahouse/h/index.html), the id is read by its script
+  const path = /^\/h\/[a-z0-9]{8,12}\/?$/.test(url.pathname) ? '/h/' : url.pathname;
+  const isFile = (path.split('/').pop() || '').includes('.');
+  const upstream = await fetch('https://avatarapps.github.io/homeview/tryahouse' + path + (path === url.pathname ? url.search : ''),
                                { cf: { cacheTtl: 300, cacheEverything: true } });
   const out = new Response(upstream.body, upstream);
   out.headers.set('x-robots-tag', 'noindex, nofollow');   // test phase: keep out of search engines

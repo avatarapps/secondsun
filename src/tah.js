@@ -65,8 +65,14 @@ async function adminGuard(request, env) {
   if (tokenOk(request, env) || await accessOk(request, env)) return null;
   return fail(401, 'unauthorized', 'Log in.');
 }
-const newId = () => [...crypto.getRandomValues(new Uint8Array(12))].map(b => 'abcdefghijkmnpqrstuvwxyz23456789'[b % 32]).join('');
-const ID_RE = /^[a-z0-9]{12}$/;
+// house page ids: 8 random base36 characters (tryahouse.com/h/k7qm2xpa); older jobs have 12
+const B36 = 'abcdefghijklmnopqrstuvwxyz0123456789';
+const rnd = (n) => [...crypto.getRandomValues(new Uint8Array(n))].map(b => B36[b % 36]).join('');
+const newId = () => rnd(8), newKey = () => rnd(20);
+const ID_RE = /^[a-z0-9]{8,12}$/;
+const TRIAL_DAYS = 7;
+// the owner's link carries ?o=<key>; the plain /h/<id> link is the buyer's (shareable) view
+const ownerOk = (row, key) => { const a = String(row && row.okey || ''), b = String(key || ''); if (!a || a.length !== b.length) return false; let x = 0; for (let i = 0; i < a.length; i++) x |= a.charCodeAt(i) ^ b.charCodeAt(i); return x === 0; };
 const safeName = (n) => clean(n, 120).replace(/[\\/]/g, '_').replace(/[^\w.\- ()äöüõÄÖÜÕ]/g, '_') || 'file';
 const extOf = (n) => (n.split('.').pop() || '').toLowerCase();
 
@@ -74,11 +80,11 @@ const extOf = (n) => (n.split('.').pop() || '').toLowerCase();
 let schemaDone = false;
 async function db(env) {
   if (schemaDone) return env.HVLOG;
-  await env.HVLOG.exec("CREATE TABLE IF NOT EXISTS tah_jobs (id TEXT PRIMARY KEY, ts INTEGER, updated INTEGER, maker TEXT, house TEXT, email TEXT, note TEXT, gross REAL, files TEXT, status TEXT, reasons TEXT, runs INTEGER DEFAULT 0, ip TEXT, src TEXT, co TEXT, hk TEXT)");
+  await env.HVLOG.exec("CREATE TABLE IF NOT EXISTS tah_jobs (id TEXT PRIMARY KEY, ts INTEGER, updated INTEGER, maker TEXT, house TEXT, email TEXT, note TEXT, gross REAL, files TEXT, status TEXT, reasons TEXT, runs INTEGER DEFAULT 0, ip TEXT, src TEXT, co TEXT, hk TEXT, website TEXT, okey TEXT, pub INTEGER, paid INTEGER)");
   await env.HVLOG.exec('CREATE TABLE IF NOT EXISTS tah_ev (ts INTEGER, v TEXT, s TEXT, d TEXT, p TEXT, ref TEXT, country TEXT, src TEXT)');
-  for (const [t, cs] of [['tah_jobs', ['src', 'co', 'hk']], ['tah_ev', ['src']]]) {   // tables made before these columns existed
+  for (const [t, cs] of [['tah_jobs', ['src', 'co', 'hk', 'website', 'okey', 'pub INTEGER', 'paid INTEGER']], ['tah_ev', ['src']]]) {   // tables made before these columns existed
     const cols = (await env.HVLOG.prepare(`PRAGMA table_info(${t})`).all()).results.map(c => c.name);
-    for (const c of cs) if (!cols.includes(c)) await env.HVLOG.exec(`ALTER TABLE ${t} ADD COLUMN ${c} TEXT`);
+    for (const c of cs) { const [name, type = 'TEXT'] = c.split(' '); if (!cols.includes(name)) await env.HVLOG.exec(`ALTER TABLE ${t} ADD COLUMN ${name} ${type}`); }
   }
   schemaDone = true;
   return env.HVLOG;
@@ -137,18 +143,26 @@ const MAKER_MAIL = {
     text: `${house} is in the works.\n\nIt's usually ready within minutes, at most a few hours. We'll email you the link as soon as it is.\n\nTry a House · tryahouse.com`,
     html: makerHtml(house, 'in the works', "It's usually ready within minutes, at most a few hours. We'll email you the link as soon as it is."),
   }),
+  // DRAFT (Eva has not approved yet): sent only with TAH_FIX_MAIL = "on"
+  fix: (house, link, fix) => ({
+    subject: `${house} is almost ready`,
+    text: `${house} is almost ready.\n\nTo finish it we need:\n${fix.map(f => '- ' + f.text).join('\n')}\n\nAdd only the missing part here:\n${link}\n\nTry a House · tryahouse.com`,
+    html: makerHtml(house, 'almost ready', `To finish it we need:<br>${fix.map(f => '· ' + escH(f.text)).join('<br>')}<br><br>Add only the missing part:`, { href: link, label: 'Add the missing part' }),
+  }),
   ready: (house, link) => ({
     subject: `${house} is ready`,
     text: `${house} is ready.\n\nSee ${house} in 3D and on your own plot:\n${link}\n\nTry a House · tryahouse.com`,
     html: makerHtml(house, 'ready', `See ${escH(house)} in 3D and on your own plot:`, { href: link, label: `See ${house}` }),
   }),
 };
-async function mailMaker(env, kind, row, id) {
+const houseLink = (id, okey) => `https://tryahouse.com/h/${id}` + (okey ? `?o=${okey}` : '');
+async function mailMaker(env, kind, row, id, extra) {
   if (env.TAH_MAKER_MAIL !== 'on' || !env.MAKER_EMAIL || !MAKER_MAIL[kind] || row.ip === TRUSTED_IP || !EMAIL_RE.test(row.email || '')) return;
+  if (kind === 'fix' && env.TAH_FIX_MAIL !== 'on') return;
   const sent = `job/${id}/out/mail-${kind}`;
-  if (await env.TAHKV.get(sent)) return;
+  if (kind !== 'fix' && await env.TAHKV.get(sent)) return;
   try {
-    const m = MAKER_MAIL[kind](row.house, `https://tryahouse.com/start/#${id}`);
+    const m = MAKER_MAIL[kind](row.house, houseLink(id, row.okey), extra);
     await env.MAKER_EMAIL.send({ from: { email: MAKER_FROM, name: 'Try a House' }, to: row.email, subject: m.subject, text: m.text, html: m.html });
     await env.TAHKV.put(sent, String(Date.now()));
   } catch (e) { console.error('tah maker mail', e && (e.code || e.message)); }
@@ -252,6 +266,44 @@ function looksRight(ext, b) {
   return false;
 }
 
+// PDF / IFC files of a form, checked; { kept } or { err: Response }
+async function takeFiles(form) {
+  const files = form.getAll('files').filter(f => f && typeof f === 'object' && f.size > 0);
+  if (!files.length) return { err: fail(400, 'no_files', 'Add the drawings (PDF or IFC).') };
+  if (files.length > MAX_FILES) return { err: fail(400, 'too_many', `Up to ${MAX_FILES} files.`) };
+  let total = 0;
+  const kept = [];
+  for (const f of files) {
+    const name = safeName(f.name), ext = extOf(name);
+    if (!['pdf', 'ifc'].includes(ext)) return { err: fail(400, 'type', `${name}: only PDF or IFC.`) };
+    if (f.size > MAX_FILE) return { err: fail(413, 'too_large', `${name}: over 24 MB.`) };
+    total += f.size;
+    const bytes = new Uint8Array(await f.arrayBuffer());
+    if (!looksRight(ext, bytes)) return { err: fail(400, 'type', `${name} is not a real ${ext.toUpperCase()} file.`) };
+    let n = name, k = 2; while (kept.some(x => x.name === n)) n = name.replace(/(\.\w+)$/, ` (${k++})$1`);
+    kept.push({ name: n, bytes });
+  }
+  if (total > MAX_TOTAL) return { err: fail(413, 'too_large', 'Files are too large (max 60 MB in total).') };
+  return { kept };
+}
+const cleanSite = (v) => { let t = clean(v, 200).trim(); if (!t) return ''; t = t.replace(/^https?:\/\//i, '').replace(/\/+$/, ''); return /^[a-z0-9.-]+\.[a-z]{2,}(\/\S*)?$/i.test(t) ? t : ''; };
+
+// add files to an existing job (same house again, or the house page's "Add …" button) and run it again
+async function appendFiles(env, d, id, kept, website) {
+  const job = (await env.TAHKV.get(`job/${id}/in/job.json`, 'json')) || { files: [] };
+  const row = await d.prepare('SELECT files FROM tah_jobs WHERE id=?').bind(id).first();
+  const have = new Set(job.files || []), list = JSON.parse((row && row.files) || '[]');
+  for (const f of kept) {
+    let n = f.name, k = 2; while (have.has(n)) n = f.name.replace(/(\.\w+)$/, ` (${k++})$1`);
+    have.add(n); job.files = [...(job.files || []), n]; list.push({ name: n, size: f.bytes.length });
+    await env.TAHKV.put(`job/${id}/in/${n}`, f.bytes);
+  }
+  if (website) job.website = website;
+  await env.TAHKV.put(`job/${id}/in/job.json`, JSON.stringify(job, null, 1));
+  await d.prepare("UPDATE tah_jobs SET files=?, status='queued', updated=?, website=COALESCE(?, website) WHERE id=?").bind(JSON.stringify(list), Date.now(), website || null, id).run();
+  return startJob(env, id);
+}
+
 async function handleUpload(request, env, ctx, buildMime) {
   if (request.method !== 'POST') return fail(405, 'method', 'POST only.');
   if (!env.TAHKV) return fail(503, 'not_configured', 'Storage is not configured.');
@@ -259,27 +311,14 @@ async function handleUpload(request, env, ctx, buildMime) {
   let form; try { form = await request.formData(); } catch { return fail(400, 'bad_form', 'Could not read the form.'); }
   const maker = clean(form.get('maker'), 120), house = clean(form.get('house'), 120);
   const email = clean(form.get('email'), 200), note = clean(form.get('note'), 2000);
+  const website = cleanSite(form.get('site'));
   const src = REF_RE.test(String(form.get('ref') || '')) ? String(form.get('ref')) : null;
   const gross = parseFloat(String(form.get('gross') || '').replace(',', '.'));
   if (!maker || !house) return fail(400, 'missing', 'Add the company and house name.');
   if (!EMAIL_RE.test(email)) return fail(400, 'email', 'Please check the e-mail address.');
   if (clean(form.get('website'), 100)) return json({ ok: true, id: newId() });   // honeypot
-  const files = form.getAll('files').filter(f => f && typeof f === 'object' && f.size > 0);
-  if (!files.length) return fail(400, 'no_files', 'Add the drawings (PDF or IFC).');
-  if (files.length > MAX_FILES) return fail(400, 'too_many', `Up to ${MAX_FILES} files.`);
-  let total = 0;
-  const kept = [];
-  for (const f of files) {
-    const name = safeName(f.name), ext = extOf(name);
-    if (!['pdf', 'ifc'].includes(ext)) return fail(400, 'type', `${name}: only PDF or IFC.`);
-    if (f.size > MAX_FILE) return fail(413, 'too_large', `${name}: over 24 MB.`);
-    total += f.size;
-    const bytes = new Uint8Array(await f.arrayBuffer());
-    if (!looksRight(ext, bytes)) return fail(400, 'type', `${name} is not a real ${ext.toUpperCase()} file.`);
-    let n = name, k = 2; while (kept.some(x => x.name === n)) n = name.replace(/(\.\w+)$/, ` (${k++})$1`);
-    kept.push({ name: n, bytes });
-  }
-  if (total > MAX_TOTAL) return fail(413, 'too_large', 'Files are too large (max 60 MB in total).');
+  const { kept, err: fileErr } = await takeFiles(form);
+  if (fileErr) return fileErr;
   // Õige x-tah-token (Eva / jooniste test): päevalimiit ei kehti, kirju ei saadeta, ei loe tootjate limiidi hulka.
   const trusted = tokenOk(request, env);
   const d = await db(env), ip = trusted ? TRUSTED_IP : await ipKey(request), since = Date.now() - 864e5;
@@ -290,36 +329,143 @@ async function handleUpload(request, env, ctx, buildMime) {
     ]);
     if ((mine && mine.n >= PER_IP_DAY) || (all && all.n >= ALL_DAY)) return fail(429, 'busy', 'We have many houses in the works today. Please try again tomorrow.');
   }
-  const id = newId(), co = companyKey(email), hk = houseKey(house);
-  let extraOf = null, replaces = [];
+  const co = companyKey(email), hk = houseKey(house);
+  let extraOf = null, same = null;
   if (!trusted) {
-    const prev = (await d.prepare(`SELECT id, house, hk FROM tah_jobs WHERE co=? AND ip<>? AND status IN ${HOLDS_FREE} ORDER BY ts DESC`).bind(co, TRUSTED_IP).all()).results;
-    replaces = prev.filter(r => (r.hk || houseKey(r.house)) === hk).map(r => r.id);
-    if (!replaces.length && prev.length) extraOf = prev[0];
+    const prev = (await d.prepare(`SELECT id, house, hk, okey, status FROM tah_jobs WHERE co=? AND ip<>? AND status IN ('queued','working','ready','review','published','failed') ORDER BY ts DESC`).bind(co, TRUSTED_IP).all()).results;
+    same = prev.find(r => (r.hk || houseKey(r.house)) === hk) || null;
+    if (!same) extraOf = prev.find(r => r.status !== 'failed') || null;
   }
+  // the same house again: the new files join the earlier job (same id, same link) and it runs again
+  if (same) {
+    let okey = same.okey;
+    if (!okey) { okey = newKey(); await d.prepare('UPDATE tah_jobs SET okey=? WHERE id=?').bind(okey, same.id).run(); }
+    ctx.waitUntil((async () => {
+      const e = await appendFiles(env, d, same.id, kept, website);
+      await mailEva(env, buildMime, `Try a House: failid lisatud – ${maker}, ${house}`,
+        `${maker} (${email}) laadis maja „${house}“ uuesti üles: ${kept.length} faili lisati sama töö juurde ja töö käivitus uuesti.` +
+        (e ? `\nTöö käivitamine ebaõnnestus: ${e}` : '') + `\n\nJärjekord: https://tryahouse.com/admin/#${same.id}`);
+    })());
+    return json({ ok: true, id: same.id, o: okey, merged: true });
+  }
+  const id = newId(), okey = newKey();
   for (const f of kept) await env.TAHKV.put(`job/${id}/in/${f.name}`, f.bytes);
   const job = { maker, house, files: kept.map(f => f.name) };
+  if (website) job.website = website;
   if (gross > 0 && gross < 5000) job.gross_m2 = gross;
   if (note) job.note = note;
   await env.TAHKV.put(`job/${id}/in/job.json`, JSON.stringify(job, null, 1));
-  await d.prepare('INSERT INTO tah_jobs (id, ts, updated, maker, house, email, note, gross, files, status, runs, ip, src, co, hk, reasons) VALUES (?,?,?,?,?,?,?,?,?,?,0,?,?,?,?,?)')
+  await d.prepare('INSERT INTO tah_jobs (id, ts, updated, maker, house, email, note, gross, files, status, runs, ip, src, co, hk, reasons, website, okey) VALUES (?,?,?,?,?,?,?,?,?,?,0,?,?,?,?,?,?,?)')
     .bind(id, Date.now(), Date.now(), maker, house, email, note, job.gross_m2 || null, JSON.stringify(kept.map(f => ({ name: f.name, size: f.bytes.length }))),
-      extraOf ? 'extra' : 'queued', ip, src, co, hk, extraOf ? JSON.stringify([`2. maja soov: tasuta maja on „${extraOf.house}“`]) : null).run();
+      extraOf ? 'extra' : 'queued', ip, src, co, hk, extraOf ? JSON.stringify([`2. maja soov: tasuta maja on „${extraOf.house}“`]) : null, website || null, okey).run();
   if (extraOf) {
     ctx.waitUntil(mailEva(env, buildMime, `2. maja soov – ${maker}, ${email}, ${house}`,
       `${maker} (${email}) laadis üles teise maja „${house}“. Tasuta maja on „${extraOf.house}“.\nJoonised on salvestatud, mudelit ei tehtud.\n${note ? 'Märkus: ' + note + '\n' : ''}\nJärjekord: https://tryahouse.com/admin/#${id}`));
-    return json({ ok: true, id, extra: true, free: { id: extraOf.id, house: extraOf.house } });
+    return json({ ok: true, id, o: okey, extra: true, free: { id: extraOf.id, house: extraOf.house } });
   }
-  if (replaces.length) await d.prepare(`UPDATE tah_jobs SET status='replaced', updated=? WHERE id IN (${replaces.map(() => '?').join(',')})`).bind(Date.now(), ...replaces).run();
   ctx.waitUntil((async () => {
     const err = await startJob(env, id);
     if (trusted) return;
-    await mailMaker(env, 'upload', { house, email, ip }, id);
+    await mailMaker(env, 'upload', { house, email, ip, okey }, id);
     await mailEva(env, buildMime, `Try a House: uus maja – ${maker}, ${house}`,
-      `${maker} laadis üles maja „${house}“ (${kept.length} faili).\nE-post: ${email}\n${note ? 'Märkus: ' + note + '\n' : ''}` +
-      (err ? `\nTöö käivitamine ebaõnnestus: ${err}\n` : '\nTöö käivitus.\n') + `\nJärjekord: https://tryahouse.com/admin/`);
+      `${maker} laadis üles maja „${house}“ (${kept.length} faili).\nE-post: ${email}\n${website ? 'Koduleht: ' + website + '\n' : ''}${note ? 'Märkus: ' + note + '\n' : ''}` +
+      (err ? `\nTöö käivitamine ebaõnnestus: ${err}\n` : '\nTöö käivitus.\n') + `\nJärjekord: https://tryahouse.com/admin/#${id}`);
   })());
-  return json({ ok: true, id });
+  return json({ ok: true, id, o: okey });
+}
+
+// ---- the house page tryahouse.com/h/<id> (owner: ?o=<key>) ----------------------------------------------
+async function houseState(env, d, row, id) {
+  const res = (await env.TAHKV.get(`job/${id}/out/result.json`, 'json')) || {};
+  const now = Date.now(), ends = row.pub ? Number(row.pub) + TRIAL_DAYS * 864e5 : null;
+  let status = 'working';
+  if (row.status === 'published') status = row.paid ? 'live' : (ends && now > ends ? 'ended' : 'ready');
+  else if (row.status === 'review' && res.review_kind === 'maker') status = 'fix';
+  else if (row.status === 'extra') status = 'extra';
+  return { res, status, ends };
+}
+async function handleHouse(request, env, id) {
+  if (!ID_RE.test(id)) return fail(404, 'not_found', 'No such house.');
+  const d = await db(env), key = new URL(request.url).searchParams.get('o') || '';
+  let row = await d.prepare('SELECT * FROM tah_jobs WHERE id=?').bind(id).first();
+  if (!row) return fail(404, 'not_found', 'No such house.');
+  if (row.status === 'replaced') {   // an older version from before files were merged: the newest job of the same house
+    const next = await d.prepare("SELECT id FROM tah_jobs WHERE co=? AND hk=? AND status<>'replaced' ORDER BY ts DESC LIMIT 1").bind(row.co, row.hk).first();
+    if (next) return json({ ok: true, status: 'moved', id: next.id });
+  }
+  const owner = ownerOk(row, key) || tokenOk(request, env);
+  const { res, status, ends } = await houseState(env, d, row, id);
+  const out = { ok: true, id, house: row.house, maker: row.maker, status, owner, area: row.gross || null };
+  if (status === 'ready' || status === 'live') out.model = `/api/tah/model/${id}.glb` + (owner && row.okey ? `?o=${row.okey}` : '');
+  if (res.brand && res.brand.use !== false) out.brand = res.brand;
+  if (owner) {
+    out.email = row.email;
+    if (ends) out.trial = { ends, days: Math.max(0, Math.ceil((ends - Date.now()) / 864e5)) };
+    if (status === 'fix') out.fix = Array.isArray(res.maker_fix) ? res.maker_fix : [];
+    if (status === 'extra') {
+      const free = await d.prepare(`SELECT id, house FROM tah_jobs WHERE co=? AND status IN ${HOLDS_FREE} ORDER BY ts DESC LIMIT 1`).bind(row.co).first();
+      out.free = free ? { id: free.id, house: free.house } : null;
+    }
+  }
+  return new Response(JSON.stringify(out), { headers: { 'content-type': 'application/json', 'cache-control': 'no-store', 'x-robots-tag': 'noindex' } });
+}
+// the house page's "Add …" button: owner only, files join the same job
+async function handleAdd(request, env, ctx, id, buildMime) {
+  if (request.method !== 'POST') return fail(405, 'method', 'POST only.');
+  if (!ID_RE.test(id)) return fail(404, 'not_found', 'No such house.');
+  const d = await db(env), row = await d.prepare('SELECT id, maker, house, email, okey FROM tah_jobs WHERE id=?').bind(id).first();
+  if (!row || !ownerOk(row, new URL(request.url).searchParams.get('o'))) return fail(404, 'not_found', 'No such house.');
+  let form; try { form = await request.formData(); } catch { return fail(400, 'bad_form', 'Could not read the form.'); }
+  const { kept, err } = await takeFiles(form);
+  if (err) return err;
+  ctx.waitUntil((async () => {
+    const e = await appendFiles(env, d, id, kept, '');
+    await mailEva(env, buildMime, `Try a House: failid lisatud – ${row.maker}, ${row.house}`,
+      `${row.maker} (${row.email}) lisas maja lehelt ${kept.length} faili. Töö käivitus uuesti.` + (e ? `\nTöö käivitamine ebaõnnestus: ${e}` : '') + `\n\nJärjekord: https://tryahouse.com/admin/#${id}`);
+  })());
+  return json({ ok: true });
+}
+// buyers' inquiries from the house page go to the manufacturer (reply-to = buyer); Eva gets a copy (hot signal)
+const IMG = { png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', webp: 'image/webp', heic: 'image/heic' };
+async function handleInquiry(request, env, ctx, id, buildMime) {
+  if (request.method !== 'POST') return fail(405, 'method', 'POST only.');
+  if (!ID_RE.test(id)) return fail(404, 'not_found', 'No such house.');
+  const d = await db(env), row = await d.prepare('SELECT * FROM tah_jobs WHERE id=?').bind(id).first();
+  if (!row) return fail(404, 'not_found', 'No such house.');
+  const { status } = await houseState(env, d, row, id);
+  if (!['ready', 'live'].includes(status)) return fail(410, 'ended', 'This preview has ended.');
+  const ip = await ipKey(request), slot = `rl/inq/${ip}/${Math.floor(Date.now() / 36e5)}`;
+  const n = Number(await env.TAHKV.get(slot) || 0);
+  if (n >= 5) return fail(429, 'rate', 'Too many requests. Please try again later.');
+  await env.TAHKV.put(slot, String(n + 1), { expirationTtl: 7200 });
+  let form, meta; try { form = await request.formData(); meta = JSON.parse(String(form.get('meta') || '')); } catch { return fail(400, 'form', 'Could not read the form.'); }
+  if (clean(meta.website, 200)) return json({ ok: true });   // honeypot
+  const email = clean(meta.email, 200).trim();
+  if (!EMAIL_RE.test(email)) return fail(400, 'email', 'Please check the e-mail address.');
+  const line = (v, n = 200) => clean(v, n).replace(/\s+/g, ' ').trim();
+  const name = line(meta.name), phone = line(meta.phone, 60);
+  const rows = Array.isArray(meta.summary) ? meta.summary.slice(0, 20).map(r => line(r && r[0], 60) + ': ' + line(r && r[1])) : [];
+  const attachments = [];
+  let total = 0;
+  for (const f of form.getAll('files').filter(f => f && typeof f === 'object' && f.size > 0).slice(0, 5)) {
+    const ext = extOf(safeName(f.name)); if (!IMG[ext] || f.size > 10 * 1048576) continue;
+    total += f.size; if (total > 15 * 1048576) break;
+    const b = new Uint8Array(await f.arrayBuffer()); let bin = ''; for (let i = 0; i < b.length; i += 0x8000) bin += String.fromCharCode(...b.subarray(i, i + 0x8000));
+    attachments.push({ content: btoa(bin), filename: safeName(f.name), type: IMG[ext], disposition: 'attachment' });
+  }
+  const text = [`New inquiry for ${row.house} from tryahouse.com`, '', ...rows, '',
+    `Name: ${name || '—'}`, `E-mail: ${email}`, `Phone: ${phone || '—'}`, `Plot: ${line(meta.plot, 300) || '—'}`,
+    `Stage: ${line(meta.stage, 60) || '—'}`, `When: ${line(meta.timing, 60) || '—'}`, '', clean(meta.info, 4000),
+    attachments.length ? `Plot photos: ${attachments.map(a => a.filename).join(', ')}` : '', '',
+    `Reply to this e-mail to write to ${email} directly.`].join('\n');
+  if (!env.MAKER_EMAIL) return fail(503, 'not_configured', 'Sending is not set up.');
+  try {
+    await env.MAKER_EMAIL.send({ from: { email: MAKER_FROM, name: 'Try a House' }, to: row.email, replyTo: email,
+      subject: `Inquiry: ${row.house}${name ? ' – ' + name : ''}`, text, ...(attachments.length ? { attachments } : {}) });
+  } catch (e) { console.error('tah inquiry', e && (e.code || e.message)); return fail(502, 'send', 'Could not send. Please try again.'); }
+  ctx.waitUntil(mailEva(env, buildMime, `Try a House: PÄRING – ${row.maker}, ${row.house}`,
+    `Ostja saatis maja lehelt päringu (läks tootjale ${row.email}).\n\n${text}\n\nhttps://tryahouse.com/admin/#${id}`));
+  return json({ ok: true });
 }
 
 async function handleStatus(env, id) {
@@ -342,8 +488,9 @@ async function handleStatus(env, id) {
 
 async function handleModel(env, id, request) {
   if (!ID_RE.test(id)) return new Response('Not found', { status: 404 });
-  const row = await (await db(env)).prepare('SELECT status FROM tah_jobs WHERE id=?').bind(id).first();
-  if (!row || (row.status !== 'published' && !tokenOk(request, env))) return new Response('Not found', { status: 404 });
+  const row = await (await db(env)).prepare('SELECT status, pub, paid, okey FROM tah_jobs WHERE id=?').bind(id).first();
+  const open = row && row.status === 'published' && (row.paid || !row.pub || Date.now() < Number(row.pub) + TRIAL_DAYS * 864e5);
+  if (!row || !(open || tokenOk(request, env) || ownerOk(row, new URL(request.url).searchParams.get('o')))) return new Response('Not found', { status: 404 });
   const v = await env.TAHKV.get(`job/${id}/out/model.glb`, 'arrayBuffer');
   if (!v) return new Response('Not found', { status: 404 });
   return new Response(v, { headers: { 'content-type': 'model/gltf-binary', 'cache-control': 'public, max-age=300' } });
@@ -362,7 +509,7 @@ async function handleDone(request, env, ctx, id, buildMime) {
   const g = guard(request, env); if (g) return g;
   if (!ID_RE.test(id)) return fail(404, 'not_found', 'No such job.');
   const d = await db(env);
-  const row = await d.prepare('SELECT maker, house, email, ip FROM tah_jobs WHERE id=?').bind(id).first();
+  const row = await d.prepare('SELECT maker, house, email, ip, okey FROM tah_jobs WHERE id=?').bind(id).first();
   if (!row) return fail(404, 'not_found', 'No such job.');
   const form = await request.formData();
   const resText = typeof form.get('result') === 'string' ? form.get('result') : await (form.get('result') || new Blob(['{}'])).text();
@@ -381,11 +528,16 @@ async function handleDone(request, env, ctx, id, buildMime) {
   // passed every check -> published straight away (Eva 9.12); anything else waits in her queue
   const status = res.status === 'ready' && model ? 'published' : res.status === 'error' ? 'failed' : 'review';
   const reasons = Array.isArray(res.reasons) ? res.reasons : [];
-  await d.prepare('UPDATE tah_jobs SET status=?, reasons=?, updated=? WHERE id=?').bind(status, JSON.stringify(reasons), Date.now(), id).run();
+  // the 7-day preview starts when the house is first published
+  await d.prepare('UPDATE tah_jobs SET status=?, reasons=?, updated=?, pub=CASE WHEN ?=1 THEN COALESCE(pub, ?) ELSE pub END WHERE id=?')
+    .bind(status, JSON.stringify(reasons), Date.now(), status === 'published' ? 1 : 0, Date.now(), id).run();
+  const fixFor = status === 'review' && res.review_kind === 'maker' && Array.isArray(res.maker_fix) && res.maker_fix.length ? res.maker_fix : null;
   if (row.ip !== TRUSTED_IP) ctx.waitUntil(mailEva(env, buildMime,
-    `Try a House: ${row.maker}, ${row.house} – ${status === 'published' ? 'avaldatud' : 'vajab vaatamist'}`,
-    (status === 'published' ? `Kõik kontrollid läbisid, maja on avaldatud.\nhttps://tryahouse.com/start/#${id}\n` : 'Põhjused:\n- ' + (reasons.join('\n- ') || 'tundmatu')) + '\n\nJärjekord: https://tryahouse.com/admin/#' + id));
+    `Try a House: ${row.maker}, ${row.house} – ${status === 'published' ? 'avaldatud' : fixFor ? 'tootja peab lisama' : 'vajab vaatamist'}`,
+    (status === 'published' ? `Kõik kontrollid läbisid, maja on avaldatud.\n${houseLink(id)}\n` :
+      (fixFor ? 'Tootjalt on puudu:\n- ' + fixFor.map(f => f.text).join('\n- ') + '\n\n' : '') + 'Põhjused:\n- ' + (reasons.join('\n- ') || 'tundmatu')) + '\n\nJärjekord: https://tryahouse.com/admin/#' + id));
   if (status === 'published') ctx.waitUntil(mailMaker(env, 'ready', row, id));
+  if (fixFor) ctx.waitUntil(mailMaker(env, 'fix', row, id, fixFor));
   return json({ ok: true, status });
 }
 
@@ -466,10 +618,11 @@ async function handleAdmin(request, env, ctx, parts, buildMime) {
     return err ? fail(502, 'dispatch', err) : json({ ok: true });
   }
   if (what === 'publish' || what === 'unpublish') {
-    const row = await d.prepare('SELECT house, email, ip, status FROM tah_jobs WHERE id=?').bind(id).first();
+    const row = await d.prepare('SELECT house, email, ip, status, okey FROM tah_jobs WHERE id=?').bind(id).first();
     if (!row) return fail(404, 'not_found', 'No such job.');
     if (what === 'publish' && !(await env.TAHKV.get(`job/${id}/out/model.glb`, 'stream'))) return fail(409, 'no_model', 'No model to publish.');
-    await d.prepare('UPDATE tah_jobs SET status=?, updated=? WHERE id=?').bind(what === 'publish' ? 'published' : 'ready', Date.now(), id).run();
+    await d.prepare('UPDATE tah_jobs SET status=?, updated=?, pub=CASE WHEN ?=1 THEN COALESCE(pub, ?) ELSE pub END WHERE id=?')
+      .bind(what === 'publish' ? 'published' : 'ready', Date.now(), what === 'publish' ? 1 : 0, Date.now(), id).run();
     if (what === 'publish') ctx.waitUntil(mailMaker(env, 'ready', row, id));
     return json({ ok: true });
   }
@@ -489,6 +642,9 @@ export async function handleTah(request, env, ctx, url, buildMime) {
       case 'done': return await handleDone(request, env, ctx, p[1] || '', buildMime);
       case 'admin': return await handleAdmin(request, env, ctx, p.slice(1), buildMime);
       case 'ev': return await handleEv(request, env);
+      case 'house': return await handleHouse(request, env, p[1] || '');
+      case 'add': return await handleAdd(request, env, ctx, p[1] || '', buildMime);
+      case 'inquiry': return await handleInquiry(request, env, ctx, p[1] || '', buildMime);
     }
   } catch (e) {
     console.error('tah', e && e.stack || e);
