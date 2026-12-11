@@ -93,6 +93,29 @@ async function db(env) {
 }
 const REF_RE = /^[a-z0-9_-]{1,40}$/;
 
+// iPhone AR through the Try a House App Clip: only once the app in the App Store is 1.1.0 or newer (it reads
+// models from tryahouse.com). Checked from Apple's lookup API at most every 6 h; TAH_CLIP = "on"/"off" overrides.
+const APP_ID = '6835436520';
+let clipMem = null;
+async function clipOn(env) {
+  if (env.TAH_CLIP === 'on') return true;
+  if (env.TAH_CLIP === 'off') return false;
+  if (clipMem && clipMem.t > Date.now() - 6 * 36e5) return clipMem.on;
+  let c = await env.TAHKV.get('ios/clip', 'json');
+  if (!c || c.t < Date.now() - 6 * 36e5) {
+    let on = c ? c.on : false;
+    try {
+      const r = await (await fetch(`https://itunes.apple.com/lookup?id=${APP_ID}&country=ee`, { cf: { cacheTtl: 3600 } })).json();
+      const v = String((r.results && r.results[0] && r.results[0].version) || '0').split('.').map(Number);
+      on = v[0] > 1 || (v[0] === 1 && (v[1] || 0) >= 1);
+    } catch {}
+    c = { on, t: Date.now() };
+    await env.TAHKV.put('ios/clip', JSON.stringify(c));
+  }
+  clipMem = c;
+  return c.on;
+}
+
 // ---- the maker's page for their website: tryahouse.com/m/<slug>/ = every live house, one configurator ---------
 // Embedded with an iframe (or linked). Only paid (live) houses are on it; previews never are.
 // frame-ancestors = the maker's own domains (set in the account; by default their website and e-mail domain).
@@ -152,7 +175,7 @@ async function handleMaker(env, slug) {
     const res = (await env.TAHKV.get(`job/${r.id}/out/result.json`, 'json')) || {};
     if (res.brand && res.brand.use !== false) brand = res.brand;
     maker = r.maker || maker;
-    const usdz = env.TAH_CLIP === 'on' && res.model_usdz ? `https://tryahouse.com/api/tah/model/${r.id}.usdz` : undefined;   // result.json says the USDZ came
+    const usdz = res.model_usdz && await clipOn(env) ? `https://tryahouse.com/api/tah/model/${r.id}.usdz` : undefined;   // result.json says the USDZ came
     houses.push({ id: r.id, house: r.house, slug: k, area: (res.checks && res.checks.area && res.checks.area.model_gross) || r.gross || null, model: `/api/tah/model/${r.id}.glb`, usdz });
   }
   return new Response(JSON.stringify({ ok: true, slug, maker, brand, houses }), { headers: { 'content-type': 'application/json', 'cache-control': 'no-store' } });
@@ -478,7 +501,7 @@ async function handleHouse(request, env, id) {
   const out = { ok: true, id, house: row.house, maker: row.maker, status, area };
   if (status === 'ready' || status === 'live') {
     out.model = `/api/tah/model/${id}.glb`;
-    if (env.TAH_CLIP === 'on' && res.model_usdz) out.usdz = `https://tryahouse.com/api/tah/model/${id}.usdz`;
+    if (res.model_usdz && await clipOn(env)) out.usdz = `https://tryahouse.com/api/tah/model/${id}.usdz`;
   }
   if (res.brand && res.brand.use !== false) out.brand = res.brand;
   if (status !== 'live') {
