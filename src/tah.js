@@ -15,6 +15,7 @@
 // The pipeline itself runs in GitHub Actions (avatarapps/homeview-ios, .github/workflows/tah-job.yml).
 // Secrets: TAH_PIPE_TOKEN (same value in GitHub), GITHUB_DISPATCH_TOKEN (starts the GitHub job).
 import { EmailMessage } from 'cloudflare:email';
+import { handleCheckout, handleStripeHook, handleLogin, handleSession, handleAccount, handlePortal } from './tahpay.js';
 
 const json = (obj, status = 200) => new Response(JSON.stringify(obj), { status, headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' } });
 const fail = (status, error, message) => json({ ok: false, error, message }, status);
@@ -101,6 +102,17 @@ const FREE_MAIL = new Set(('gmail.com googlemail.com outlook.com hotmail.com hot
 const companyKey = (email) => { const e = String(email || '').trim().toLowerCase(), dom = e.split('@')[1] || ''; return FREE_MAIL.has(dom) ? e : dom; };
 const houseKey = (h) => String(h || '').toLowerCase().replace(/\s+/g, '');
 const HOLDS_FREE = "('queued','working','ready','review','published')";
+// a paying company: its plan (houses) — the one-free-house rule does not apply, published houses go live up to the plan
+async function planOf(d, co) {
+  try { return await d.prepare("SELECT houses FROM tah_acct WHERE co=? AND status IN ('active','trialing','past_due') ORDER BY updated DESC LIMIT 1").bind(co).first(); }
+  catch { return null; }   // no payments yet: the table does not exist
+}
+async function liveIfPlan(d, id) {
+  const row = await d.prepare('SELECT co FROM tah_jobs WHERE id=?').bind(id).first(); if (!row) return;
+  const plan = await planOf(d, row.co); if (!plan) return;
+  const used = await d.prepare("SELECT COUNT(*) n FROM tah_jobs WHERE co=? AND paid=1 AND id<>?").bind(row.co, id).first();
+  if ((used ? used.n : 0) < plan.houses) await d.prepare('UPDATE tah_jobs SET paid=1 WHERE id=?').bind(id).run();
+}
 async function ipKey(request) {
   const ip = request.headers.get('cf-connecting-ip') || 'unknown';
   const day = new Date().toISOString().slice(0, 10);
@@ -331,7 +343,7 @@ async function handleUpload(request, env, ctx, buildMime) {
   }
   const co = companyKey(email), hk = houseKey(house);
   let extraOf = null, same = null;
-  if (!trusted) {
+  if (!trusted && !(await planOf(d, co))) {
     const prev = (await d.prepare(`SELECT id, house, hk, okey, status FROM tah_jobs WHERE co=? AND ip<>? AND status IN ('queued','working','ready','review','published','failed') ORDER BY ts DESC`).bind(co, TRUSTED_IP).all()).results;
     same = prev.find(r => (r.hk || houseKey(r.house)) === hk) || null;
     if (!same) extraOf = prev.find(r => r.status !== 'failed') || null;
@@ -537,6 +549,7 @@ async function handleDone(request, env, ctx, id, buildMime) {
   // the 7-day preview starts when the house is first published
   await d.prepare('UPDATE tah_jobs SET status=?, reasons=?, updated=?, pub=CASE WHEN ?=1 THEN COALESCE(pub, ?) ELSE pub END WHERE id=?')
     .bind(status, JSON.stringify(reasons), Date.now(), status === 'published' ? 1 : 0, Date.now(), id).run();
+  if (status === 'published') await liveIfPlan(d, id);
   const fixFor = status === 'review' && res.review_kind === 'maker' && Array.isArray(res.maker_fix) && res.maker_fix.length ? res.maker_fix : null;
   if (row.ip !== TRUSTED_IP) ctx.waitUntil(mailEva(env, buildMime,
     `Try a House: ${row.maker}, ${row.house} – ${status === 'published' ? 'avaldatud' : fixFor ? 'tootja peab lisama' : 'vajab vaatamist'}`,
@@ -629,7 +642,8 @@ async function handleAdmin(request, env, ctx, parts, buildMime) {
     if (what === 'publish' && !(await env.TAHKV.get(`job/${id}/out/model.glb`, 'stream'))) return fail(409, 'no_model', 'No model to publish.');
     await d.prepare('UPDATE tah_jobs SET status=?, updated=?, pub=CASE WHEN ?=1 THEN COALESCE(pub, ?) ELSE pub END WHERE id=?')
       .bind(what === 'publish' ? 'published' : 'ready', Date.now(), what === 'publish' ? 1 : 0, Date.now(), id).run();
-    if (what === 'publish') ctx.waitUntil(mailMaker(env, 'ready', row, id));
+    if (what === 'publish') { await liveIfPlan(d, id); ctx.waitUntil(mailMaker(env, 'ready', row, id)); }
+    else await d.prepare('UPDATE tah_jobs SET paid=NULL WHERE id=?').bind(id).run();
     return json({ ok: true });
   }
   return fail(404, 'not_found', 'Unknown action.');
@@ -638,6 +652,7 @@ async function handleAdmin(request, env, ctx, parts, buildMime) {
 // ---- router ---------------------------------------------------------------------------------------
 export async function handleTah(request, env, ctx, url, buildMime) {
   const p = url.pathname.replace(/^\/api\/tah\/?/, '').split('/').filter(Boolean).map(decodeURIComponent);
+  const h = { db, companyKey, makerHtml, mailEva: (e, subject, text) => mailEva(e, buildMime, subject, text) };   // for tahpay.js
   try {
     switch (p[0]) {
       case 'read': return await handleRead(request, env);
@@ -651,6 +666,12 @@ export async function handleTah(request, env, ctx, url, buildMime) {
       case 'house': return await handleHouse(request, env, p[1] || '');
       case 'add': return await handleAdd(request, env, ctx, p[1] || '', buildMime);
       case 'inquiry': return await handleInquiry(request, env, ctx, p[1] || '', buildMime);
+      case 'checkout': return await handleCheckout(request, env, h);
+      case 'stripe': return await handleStripeHook(request, env, ctx, h);
+      case 'login': return await handleLogin(request, env, ctx, h);
+      case 'session': return await handleSession(request, env);
+      case 'account': return await handleAccount(request, env, h);
+      case 'portal': return await handlePortal(request, env, h);
     }
   } catch (e) {
     console.error('tah', e && e.stack || e);
