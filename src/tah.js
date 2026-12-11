@@ -152,7 +152,8 @@ async function handleMaker(env, slug) {
     const res = (await env.TAHKV.get(`job/${r.id}/out/result.json`, 'json')) || {};
     if (res.brand && res.brand.use !== false) brand = res.brand;
     maker = r.maker || maker;
-    houses.push({ id: r.id, house: r.house, slug: k, area: (res.checks && res.checks.area && res.checks.area.model_gross) || r.gross || null, model: `/api/tah/model/${r.id}.glb` });
+    const usdz = env.TAH_CLIP === 'on' && res.model_usdz ? `https://tryahouse.com/api/tah/model/${r.id}.usdz` : undefined;   // result.json says the USDZ came
+    houses.push({ id: r.id, house: r.house, slug: k, area: (res.checks && res.checks.area && res.checks.area.model_gross) || r.gross || null, model: `/api/tah/model/${r.id}.glb`, usdz });
   }
   return new Response(JSON.stringify({ ok: true, slug, maker, brand, houses }), { headers: { 'content-type': 'application/json', 'cache-control': 'no-store' } });
 }
@@ -475,7 +476,10 @@ async function handleHouse(request, env, id) {
   const { res, status, ends } = await houseState(env, d, row, id);
   const area = (res.checks && res.checks.area && res.checks.area.model_gross) || row.gross || null;
   const out = { ok: true, id, house: row.house, maker: row.maker, status, area };
-  if (status === 'ready' || status === 'live') out.model = `/api/tah/model/${id}.glb`;
+  if (status === 'ready' || status === 'live') {
+    out.model = `/api/tah/model/${id}.glb`;
+    if (env.TAH_CLIP === 'on' && res.model_usdz) out.usdz = `https://tryahouse.com/api/tah/model/${id}.usdz`;
+  }
   if (res.brand && res.brand.use !== false) out.brand = res.brand;
   if (status !== 'live') {
     out.email = row.email;
@@ -570,14 +574,15 @@ async function handleStatus(env, id) {
   return json({ ok: true, maker: row.maker, house: row.house, status: ready ? 'ready' : 'working', model: ready ? `/api/tah/model/${id}.glb` : null });
 }
 
-async function handleModel(env, id, request) {
+async function handleModel(env, name, request) {
+  const usdz = /\.usdz$/.test(name), id = name.replace(/\.(glb|usdz)$/, '');
   if (!ID_RE.test(id)) return new Response('Not found', { status: 404 });
   const row = await (await db(env)).prepare('SELECT status, pub, paid, okey FROM tah_jobs WHERE id=?').bind(id).first();
   const open = row && row.status === 'published' && (row.paid || !row.pub || Date.now() < Number(row.pub) + TRIAL_DAYS * 864e5);
   if (!row || !(open || tokenOk(request, env) || ownerOk(row, new URL(request.url).searchParams.get('o')))) return new Response('Not found', { status: 404 });
-  const v = await env.TAHKV.get(`job/${id}/out/model.glb`, 'arrayBuffer');
+  const v = await env.TAHKV.get(`job/${id}/out/model.${usdz ? 'usdz' : 'glb'}`, 'arrayBuffer');
   if (!v) return new Response('Not found', { status: 404 });
-  return new Response(v, { headers: { 'content-type': 'model/gltf-binary', 'cache-control': 'public, max-age=300' } });
+  return new Response(v, { headers: { 'content-type': usdz ? 'model/vnd.usdz+zip' : 'model/gltf-binary', 'cache-control': 'public, max-age=300', 'access-control-allow-origin': '*' } });
 }
 
 // ---- GitHub: inputs and results ---------------------------------------------------------------
@@ -601,6 +606,8 @@ async function handleDone(request, env, ctx, id, buildMime) {
   await env.TAHKV.put(`job/${id}/out/result.json`, resText);
   const model = form.get('model');
   if (model && typeof model === 'object' && model.size) await env.TAHKV.put(`job/${id}/out/model.glb`, await model.arrayBuffer());
+  const usdz = form.get('usdz');   // the App Clip's model (iOS 1.1.0+), served at /api/tah/model/<id>.usdz
+  if (usdz && typeof usdz === 'object' && usdz.size) await env.TAHKV.put(`job/${id}/out/model.usdz`, await usdz.arrayBuffer());
   const pics = form.getAll('checks').filter(f => f && typeof f === 'object' && f.size);
   const names = [];
   for (const p of pics.slice(0, 12)) { const n = safeName(p.name); names.push(n); await env.TAHKV.put(`job/${id}/out/checks/${n}`, await p.arrayBuffer()); }
@@ -740,7 +747,7 @@ export async function handleTah(request, env, ctx, url, buildMime) {
       case 'read': return await handleRead(request, env);
       case 'upload': return await handleUpload(request, env, ctx, buildMime);
       case 'job': return await handleStatus(env, p[1] || '');
-      case 'model': return await handleModel(env, (p[1] || '').replace(/\.glb$/, ''), request);
+      case 'model': return await handleModel(env, p[1] || '', request);
       case 'file': return await handleFile(request, env, p[1] || '', p.slice(2).join('/'));
       case 'done': return await handleDone(request, env, ctx, p[1] || '', buildMime);
       case 'admin': return await handleAdmin(request, env, ctx, p.slice(1), buildMime);

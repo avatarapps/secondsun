@@ -355,6 +355,16 @@ async function handleTryAHouse(request, env, ctx, url) {
     return Response.redirect(url.toString(), 301);
   }
   if (url.pathname.startsWith('/api/tah/')) return handleTah(request, env, ctx, url, buildMime);   // src/tah.js
+  // iOS app + App Clip "Try a House" (homeview-ios 1.1.0): associated domains appclips:/applinks:tryahouse.com
+  if (url.pathname === '/.well-known/apple-app-site-association') {
+    const team = env.HV_TEAM_ID;
+    if (!team) return new Response('not configured', { status: 404 });
+    const body = {
+      applinks: { details: [{ appIDs: [`${team}.ee.secondsun.homeview`], components: [{ '/': '/h/*' }, { '/': '/m/*' }] }] },
+      appclips: { apps: [`${team}.ee.secondsun.homeview.Clip`] },
+    };
+    return new Response(JSON.stringify(body), { headers: { 'content-type': 'application/json', 'cache-control': 'max-age=300' } });
+  }
   // tryahouse.com/h/<id>: every house page is the same static page (tryahouse/h/index.html), the id is read by its script
   // tryahouse.com/m/<slug>/: the maker's page for their website (all live houses), the same static page in maker mode
   const mk = url.pathname.match(/^\/m\/([a-z0-9]{6,12})\/?$/);
