@@ -542,7 +542,7 @@ async function handleDone(request, env, ctx, id, buildMime) {
 }
 
 // ---- funnel events (visitors; no cookies: a random id per browser tab) ---------------------------------
-const EV_STEPS = new Set(['home', 'cta', 'start', 'attempt', 'fail', 'ok']);
+const EV_STEPS = new Set(['home', 'cta', 'start', 'attempt', 'fail', 'ok', 'h-open', 'h-ar', 'h-inquiry']);   // h-*: a buyer on a house page (d = job id)
 const EV_BOT = /bot|crawl|spider|headless|preview|scan|python|curl|wget|facebookexternalhit|slurp|lighthouse/i;
 async function evTable(env) { await db(env); }
 async function handleEv(request, env) {
