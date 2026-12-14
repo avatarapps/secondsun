@@ -169,6 +169,9 @@ export async function handleCheckout(request, env, h) {
   else return fail(400, 'who', 'Sign in or open your house first.');
   const acct = await d.prepare('SELECT * FROM tah_acct WHERE email=?').bind(email.toLowerCase()).first();
   if (acct && acct.sub && ['active', 'trialing', 'past_due'].includes(acct.status)) return json({ ok: true, url: SITE + '/account/', already: true });
+  // the first plan of a company starts with 7 free days (card now, the plan charges itself after the trial; Eva 14.12)
+  const had = await d.prepare('SELECT 1 FROM tah_acct WHERE (co=? OR email=?) AND sub IS NOT NULL LIMIT 1').bind(co, email.toLowerCase()).first();
+  const trial = !had;
   const p = await prices(env);
   await ensureWebhook(env);
   let customer = acct && acct.customer;
@@ -184,7 +187,9 @@ export async function handleCheckout(request, env, h) {
     allow_promotion_codes: true,
     client_reference_id: b.id || undefined,
     metadata: { email: email.toLowerCase(), co, houses: n, period: per, install: b.install ? 1 : 0, house },
-    subscription_data: { metadata: { email: email.toLowerCase(), co, houses: n } },
+    subscription_data: { metadata: { email: email.toLowerCase(), co, houses: n },
+      ...(trial ? { trial_period_days: 7, trial_settings: { end_behavior: { missing_payment_method: 'cancel' } } } : {}) },
+    payment_method_collection: 'always',
     ...(customer ? { customer, customer_update: { name: 'auto', address: 'auto' } } : { customer_email: email }),
     ...(env.TAH_STRIPE_TAX === 'on' ? { automatic_tax: { enabled: true } } : {}),
   };
@@ -225,7 +230,7 @@ export async function handleStripeHook(request, env, ctx, h) {
     const sub = await stripe(env, 'GET', `subscriptions/${o.subscription}`);
     const a = await upsertSub(sub);
     if (a && o.metadata && o.metadata.install === '1') await d.prepare('UPDATE tah_acct SET install=1 WHERE email=?').bind(a.email).run();
-    if (a) ctx.waitUntil(h.mailEva(env, `Try a House: MAKSE – ${a.email}`,
+    if (a) ctx.waitUntil(h.mailEva(env, a.status === 'trialing' ? `Try a House: PROOV ALGAS (kaart sees) – ${a.email}` : `Try a House: MAKSE – ${a.email}`,
       `${a.email} võttis paketi ${a.houses} houses (${a.per === 'y' ? 'aastane' : 'kuine'})${o.metadata && o.metadata.install === '1' ? ' + paigaldus €99 (tee ise ära!)' : ''}.\nSumma: €${((o.amount_total || 0) / 100).toFixed(2)}\n\nhttps://dashboard.stripe.com/subscriptions/${o.subscription}`));
   } else if (ev.type.startsWith('customer.subscription.')) {
     const a = await upsertSub(o);

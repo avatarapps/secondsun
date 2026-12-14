@@ -482,14 +482,24 @@ async function handleUpload(request, env, ctx, buildMime) {
 }
 
 // ---- the house page tryahouse.com/h/<id> (owner: ?o=<key>) ----------------------------------------------
+// The company's plan: 'on' (paying or in the 7 free days), 'had' (it ended), null (never started)
+async function coPlan(d, co, email) {
+  try {
+    const r = await d.prepare("SELECT status FROM tah_acct WHERE co=? OR email=? ORDER BY CASE WHEN status IN ('active','trialing','past_due') THEN 0 ELSE 1 END LIMIT 1").bind(co || '', String(email || '').toLowerCase()).first();
+    return r ? (['active', 'trialing', 'past_due'].includes(r.status) ? 'on' : 'had') : null;
+  } catch { return null; }
+}
+// A ready house: the maker sees it in full (3D, AR); sharing and inquiries start with the 7 free days (card first, Eva 14.12).
 async function houseState(env, d, row, id) {
   const res = (await env.TAHKV.get(`job/${id}/out/result.json`, 'json')) || {};
-  const now = Date.now(), ends = row.pub ? Number(row.pub) + TRIAL_DAYS * 864e5 : null;
-  let status = 'working';
-  if (row.status === 'published') status = row.paid ? 'live' : (ends && now > ends ? 'ended' : 'ready');
+  let status = 'working', plan = null;
+  if (row.status === 'published') {
+    if (row.paid) status = 'live';
+    else { plan = await coPlan(d, row.co, row.email); status = plan === 'had' ? 'ended' : 'ready'; }
+  }
   else if (row.status === 'review' && res.review_kind === 'maker') status = 'fix';
   else if (row.status === 'extra') status = 'extra';
-  return { res, status, ends };
+  return { res, status, plan };
 }
 async function handleHouse(request, env, id) {
   if (!ID_RE.test(id)) return fail(404, 'not_found', 'No such house.');
@@ -501,7 +511,7 @@ async function handleHouse(request, env, id) {
     if (next) return json({ ok: true, status: 'moved', id: next.id });
   }
   // one link, one page: everyone who has it sees the same preview (bar, note, where inquiries go)
-  const { res, status, ends } = await houseState(env, d, row, id);
+  const { res, status, plan } = await houseState(env, d, row, id);
   const area = (res.checks && res.checks.area && res.checks.area.model_gross) || row.gross || null;
   const out = { ok: true, id, house: row.house, maker: row.maker, status, area };
   if (status === 'ready' || status === 'live') {
@@ -515,7 +525,7 @@ async function handleHouse(request, env, id) {
   if (status !== 'live') {
     out.email = row.email;
     if (row.website) out.site = row.website;   // the maker's domain for the "on your website" picture
-    if (ends) out.trial = { ends, days: Math.max(0, Math.ceil((ends - Date.now()) / 864e5)) };
+    if (status === 'ready') out.start = plan !== 'on';   // true: no plan yet → "Start 7 days free"; false: on a plan, this house is switched off
     if (status === 'fix') out.fix = Array.isArray(res.maker_fix) ? res.maker_fix : [];
     if (status === 'extra') {
       const free = await d.prepare(`SELECT id, house FROM tah_jobs WHERE co=? AND status IN ${HOLDS_FREE} ORDER BY ts DESC LIMIT 1`).bind(row.co).first();
@@ -548,7 +558,7 @@ async function handleInquiry(request, env, ctx, id, buildMime) {
   const d = await db(env), row = await d.prepare('SELECT * FROM tah_jobs WHERE id=?').bind(id).first();
   if (!row) return fail(404, 'not_found', 'No such house.');
   const { status } = await houseState(env, d, row, id);
-  if (!['ready', 'live'].includes(status)) return fail(410, 'ended', 'This preview has ended.');
+  if (status !== 'live') return fail(402, 'not_live', 'This house is not on the website yet.');
   const ip = await ipKey(request), slot = `rl/inq/${ip}/${Math.floor(Date.now() / 36e5)}`;
   const n = Number(await env.TAHKV.get(slot) || 0);
   if (n >= 5) return fail(429, 'rate', 'Too many requests. Please try again later.');
@@ -614,8 +624,9 @@ async function handleStatus(env, id) {
 async function handleModel(env, name, request) {
   const usdz = /\.usdz$/.test(name), id = name.replace(/\.(glb|usdz)$/, '');
   if (!ID_RE.test(id)) return new Response('Not found', { status: 404 });
-  const row = await (await db(env)).prepare('SELECT status, pub, paid, okey FROM tah_jobs WHERE id=?').bind(id).first();
-  const open = row && row.status === 'published' && (row.paid || !row.pub || Date.now() < Number(row.pub) + TRIAL_DAYS * 864e5);
+  const d = await db(env);
+  const row = await d.prepare('SELECT status, pub, paid, okey, co, email FROM tah_jobs WHERE id=?').bind(id).first();
+  const open = row && row.status === 'published' && (row.paid || (await coPlan(d, row.co, row.email)) !== 'had');
   if (!row || !(open || tokenOk(request, env) || ownerOk(row, new URL(request.url).searchParams.get('o')))) return new Response('Not found', { status: 404 });
   const v = await env.TAHKV.get(`job/${id}/out/model.${usdz ? 'usdz' : 'glb'}`, 'arrayBuffer');
   if (!v) return new Response('Not found', { status: 404 });

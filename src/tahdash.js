@@ -156,7 +156,7 @@ async function planRow(d, co, email) {
 }
 const activePlan = (p) => p && ['active', 'trialing', 'past_due'].includes(p.status) ? p : null;
 
-async function houseRows(env, d, co, plan) {
+async function houseRows(env, d, co, plan, had) {
   const { results } = await d.prepare("SELECT id, house, maker, status, pub, paid, off, ts, gross, website, opts FROM tah_jobs WHERE co=? AND status NOT IN ('replaced') ORDER BY ts").bind(co).all();
   const now = Date.now(), out = [];
   for (const r of results) {
@@ -166,14 +166,14 @@ async function houseRows(env, d, co, plan) {
     if (r.status === 'published') {
       if (r.paid) { state = 'live'; label = 'Live'; }
       else if (plan) { state = 'off'; label = 'Not on website'; }
-      else if (r.pub && now > Number(r.pub) + TRIAL_DAYS * DAY) { state = 'ended'; label = 'Preview ended'; }
-      else { state = 'preview'; label = 'Preview'; }
+      else if (had) { state = 'ended'; label = 'Plan ended'; }
+      else { state = 'preview'; label = 'Ready'; }
     } else if (r.status === 'review' && res.review_kind === 'maker') { state = 'fix'; label = 'Almost ready'; }
     else if (r.status === 'extra') { state = 'extra'; label = plan ? 'In the works' : 'Needs a plan'; }
     else { state = 'work'; label = 'In the works'; }
     const fix = state === 'fix' && Array.isArray(res.maker_fix) ? res.maker_fix.map(f => clean(f && (f.text || f), 300)).filter(Boolean) : [];
     out.push({ id: r.id, house: r.house, maker: r.maker, area: area ? Math.round(area) : null, state, label, ts: r.ts,
-      days: state === 'preview' && r.pub ? Math.max(0, Math.ceil((Number(r.pub) + TRIAL_DAYS * DAY - now) / DAY)) : null,
+      days: null,
       fix, thumb: !!(await env.TAHKV.get(`job/${r.id}/out/thumb.jpg`, 'stream').then(s => { if (s) s.cancel(); return s; })),
       brand: res.brand || null, website: r.website || '', own: r.opts || null });
   }
@@ -182,8 +182,8 @@ async function houseRows(env, d, co, plan) {
 
 async function home(env, h, co, email) {
   const d = await h.db(env); await dashTables(env);
-  const plan = activePlan(await planRow(d, co, email));
-  const houses = await houseRows(env, d, co, plan);
+  const pr = await planRow(d, co, email), plan = activePlan(pr);
+  const houses = await houseRows(env, d, co, plan, !!pr && !plan);
   const opts0 = await optsOf(env, co);
   const now = Date.now();
   const [cur, prev] = await Promise.all([evCounts(d, co, now - 30 * DAY, now), evCounts(d, co, now - 60 * DAY, now - 30 * DAY)]);
@@ -334,8 +334,9 @@ export async function handleDash(request, env, ctx, h, who, parts) {
 export async function adminOverview(env, h, followList) {
   const d = await h.db(env); await dashTables(env);
   const now = Date.now(), since = now - 30 * DAY;
-  let accts = []; try { accts = (await d.prepare("SELECT co, email, houses, period, status, ts, updated FROM tah_acct").all()).results; } catch {}
-  const paying = accts.filter(a => ['active', 'trialing', 'past_due'].includes(a.status));
+  let accts = []; try { accts = (await d.prepare("SELECT co, email, houses, period, status, ends, ts, updated FROM tah_acct").all()).results; } catch {}
+  const paying = accts.filter(a => ['active', 'past_due'].includes(a.status));
+  const trialing = accts.filter(a => a.status === 'trialing');
   const mrr = paying.reduce((s, a) => { const p = PLANS[a.houses]; return s + (p ? (a.period === 'y' ? p.y / 12 : p.m) : 0); }, 0) / 100;
   const mrrWeek = paying.filter(a => a.ts > now - 7 * DAY).reduce((s, a) => { const p = PLANS[a.houses]; return s + (p ? (a.period === 'y' ? p.y / 12 : p.m) : 0); }, 0) / 100;
   const mix = {}; for (const a of paying) mix[a.houses] = (mix[a.houses] || 0) + 1;
@@ -348,11 +349,13 @@ export async function adminOverview(env, h, followList) {
     const c = cos.get(j.co) || { co: j.co, name: j.maker, domain: j.co.includes('@') ? (j.website || '').split('/')[0] : j.co, first: j.ts, src: j.src, jobs: [] };
     c.name = j.maker || c.name; c.jobs.push(j); cos.set(j.co, c);
   }
-  const trialEnd = (c) => { const p = c.jobs.filter(j => j.status === 'published' && j.pub).map(j => Number(j.pub)); return p.length ? Math.min(...p) + TRIAL_DAYS * DAY : null; };
-  const trials = [...cos.values()].filter(c => !payCo.has(c.co) && c.jobs.some(j => ['queued', 'working', 'review'].includes(j.status) || (j.status === 'published' && (!j.pub || now < Number(j.pub) + TRIAL_DAYS * DAY))));
-  const endSoon = trials.filter(c => { const e = trialEnd(c); return e && e - now < 2 * DAY; }).length;
-  const started = [...cos.values()].filter(c => c.jobs.some(j => j.pub && Number(j.pub) > since));
-  const conv = started.length ? Math.round(100 * started.filter(c => payCo.has(c.co)).length / started.length) : null;
+  const trialOf = (co) => trialing.find(a => a.co === co);
+  const trials = [...cos.values()].filter(c => trialOf(c.co));
+  const endSoon = trialing.filter(a => a.ends && a.ends - now < 2 * DAY).length;
+  const waitingCard = [...cos.values()].filter(c => !payCo.has(c.co) && !trialOf(c.co) && !accts.some(a => a.co === c.co) && c.jobs.some(j => j.status === 'published')).length;
+  // trial → paid: trials that started 7–37 days ago (so they have ended), how many are paying now
+  const ended = accts.filter(a => a.ts > since - 7 * DAY && a.ts < now - 7 * DAY);
+  const conv = ended.length ? Math.round(100 * ended.filter(a => ['active', 'past_due'].includes(a.status)).length / ended.length) : null;
   // review queue
   const queue = [];
   for (const j of jobs.filter(j => j.status === 'review')) {
@@ -382,10 +385,10 @@ export async function adminOverview(env, h, followList) {
   };
   const makers = [...cos.values()].map(c => {
     const a = paying.find(a => a.co === c.co), e = evBy[c.co] || {};
-    const te = trialEnd(c), inTrial = trials.includes(c);
-    const status = a ? 'paid' : inTrial ? 'trial' : c.jobs.some(j => j.status === 'published') ? 'ended' : 'work';
-    return { co: c.co, name: c.name, domain: c.domain, status, days: inTrial && te ? Math.max(0, Math.ceil((te - now) / DAY)) : null,
-      plan: a ? a.houses : null, live: c.jobs.filter(j => j.paid).length, visitors: e.visitors || 0, designed: e.designed || 0, ar: e.ar || 0,
+    const t = trialOf(c.co), gone = !a && !t && accts.some(x => x.co === c.co);
+    const status = a ? 'paid' : t ? 'trial' : gone ? 'ended' : c.jobs.some(j => j.status === 'published') ? 'card' : 'work';
+    return { co: c.co, name: c.name, domain: c.domain, status, days: t && t.ends ? Math.max(0, Math.ceil((t.ends - now) / DAY)) : null,
+      plan: a ? a.houses : t ? t.houses : null, live: c.jobs.filter(j => j.paid).length, visitors: e.visitors || 0, designed: e.designed || 0, ar: e.ar || 0,
       inquiries: iqBy[c.co] || 0, from: cameFrom(c), first: c.first };
   }).sort((x, y) => (y.status === 'paid') - (x.status === 'paid') || y.visitors - x.visitors || y.first - x.first);
   // funnel, 30 days
@@ -399,9 +402,9 @@ export async function adminOverview(env, h, followList) {
   const { results: reqs } = await d.prepare("SELECT COUNT(*) n FROM tah_optreq WHERE status='new'").all();
   return {
     ok: true, now,
-    kpi: { mrr, mrrWeek, paying: paying.length, mix, trials: trials.length, endSoon, conv, waiting: ours.length, oldest: ours[0] ? ours[0].since : null },
+    kpi: { mrr, mrrWeek, paying: paying.length, mix, trials: trials.length, endSoon, waitingCard, conv, waiting: ours.length, oldest: ours[0] ? ours[0].since : null },
     queue, follow: await followList(env), followOn: env.TAH_FOLLOWUP === 'on',
-    funnel: [['Homepage visits', homeV], ['Started upload', startV], ['House ready', ready], ['Opened in AR', arV], ['Started paying', paidNew]],
+    funnel: [['Homepage visits', homeV], ['Started upload', startV], ['House ready', ready], ['Opened in AR', arV], ['Added a card', paidNew]],
     made, makers, requests: reqs[0] ? reqs[0].n : 0,
   };
 }
