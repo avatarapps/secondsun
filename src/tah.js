@@ -17,7 +17,7 @@
 import { EmailMessage } from 'cloudflare:email';
 import { handleCheckout, handleStripeHook, handleLogin, handleSession, handleAccount, handlePortal, handleDomains, handleInstructions, makeToken, readToken } from './tahpay.js';
 import { upsertContact, handleUnsub, handleOpen, hot, pixel, contacts, csv, followUps, contactTable, followList } from './tahcrm.js';
-import { coOf, handleDash, adminOverview, adminRequests, adminRequestDone, adminRequestImg, optsOf, brandWith, saveInquiry, seenOn, embedJs } from './tahdash.js';
+import { coOf, handleDash, adminOverview, adminRequests, adminRequestDone, adminRequestImg, optsOf, brandWith, choicesFor, saveInquiry, seenOn, embedJs } from './tahdash.js';
 export { seenOn, embedJs };
 
 const json = (obj, status = 200) => new Response(JSON.stringify(obj), { status, headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' } });
@@ -169,7 +169,8 @@ async function handleMaker(env, slug) {
   const d = await db(env); await makerTable(env);
   const m = await d.prepare('SELECT co FROM tah_maker WHERE slug=?').bind(slug).first();
   if (!m) return fail(404, 'not_found', 'No such page.');
-  const { results } = await d.prepare("SELECT id, house, maker, gross FROM tah_jobs WHERE co=? AND status='published' AND paid=1 ORDER BY ts").bind(m.co).all();
+  const opts = await optsOf(env, m.co);   // also makes sure tah_jobs.opts exists
+  const { results } = await d.prepare("SELECT id, house, maker, gross, opts FROM tah_jobs WHERE co=? AND status='published' AND paid=1 ORDER BY ts").bind(m.co).all();
   const seen = new Set(), houses = [];
   let brand = null, maker = '';
   for (const r of results) {
@@ -178,11 +179,10 @@ async function handleMaker(env, slug) {
     if (res.brand) brand = res.brand;
     maker = r.maker || maker;
     const usdz = res.model_usdz && await clipOn(env) ? `https://tryahouse.com/api/tah/model/${r.id}.usdz` : undefined;   // result.json says the USDZ came
-    houses.push({ id: r.id, house: r.house, slug: k, area: (res.checks && res.checks.area && res.checks.area.model_gross) || r.gross || null, model: `/api/tah/model/${r.id}.glb`, usdz });
+    houses.push({ id: r.id, house: r.house, slug: k, area: (res.checks && res.checks.area && res.checks.area.model_gross) || r.gross || null, model: `/api/tah/model/${r.id}.glb`, usdz, opts: choicesFor(opts, r.opts) });
   }
-  const opts = await optsOf(env, m.co);
   brand = brandWith(brand, opts);
-  let o; if (opts) { const { brand: _b, ...rest } = opts; o = rest; }
+  const o = opts && opts.own ? { own: opts.own } : undefined;   // the maker's own colours: one palette for all their houses
   return new Response(JSON.stringify({ ok: true, slug, maker, brand, houses, opts: o }), { headers: { 'content-type': 'application/json', 'cache-control': 'no-store' } });
 }
 
@@ -511,7 +511,7 @@ async function handleHouse(request, env, id) {
   const opts = await optsOf(env, row.co);
   const brand = brandWith(res.brand, opts);
   if (brand) out.brand = brand;
-  if (opts) { const { brand: _b, ...o } = opts; out.opts = o; }
+  out.opts = choicesFor(opts, row.opts);
   if (status !== 'live') {
     out.email = row.email;
     if (row.website) out.site = row.website;   // the maker's domain for the "on your website" picture

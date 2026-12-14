@@ -40,7 +40,7 @@ export async function dashTables(env) {
     for (const c of cs) { const [name, type = 'TEXT'] = c.split(' '); if (!cols.includes(name)) await d.exec(`ALTER TABLE ${t} ADD COLUMN ${name} ${type}`); }
   };
   await add('tah_maker', ['opts', 'seen_host', 'seen_ts INTEGER']);
-  await add('tah_jobs', ['off INTEGER']);
+  await add('tah_jobs', ['off INTEGER', 'opts']);
   done = true;
 }
 const rnd = (n) => [...crypto.getRandomValues(new Uint8Array(n))].map(b => 'abcdefghijklmnopqrstuvwxyz0123456789'[b % 36]).join('');
@@ -85,6 +85,15 @@ export async function optsOf(env, co) {
   await dashTables(env);
   const m = await env.HVLOG.prepare('SELECT opts FROM tah_maker WHERE co=?').bind(co).first();
   try { return m && m.opts ? JSON.parse(m.opts) : null; } catch { return null; }
+}
+// what buyers can choose on one house: the house's own choices (off, hide, noCustom), or the company's default
+// (the last house the maker published = the start for new houses); own colours are one palette for the company
+export function choicesFor(mopts, jobJson) {
+  let j = null; try { j = jobJson ? JSON.parse(jobJson) : null; } catch {}
+  const src = j || mopts || {};
+  const out = { off: src.off || {}, hide: src.hide || [], noCustom: src.noCustom || [] };
+  if (mopts && mopts.own) out.own = mopts.own;
+  return out;
 }
 // the brand a house page uses: what the pipeline read from the maker's site, with the maker's own changes
 export function brandWith(brand, opts) {
@@ -148,7 +157,7 @@ async function planRow(d, co, email) {
 const activePlan = (p) => p && ['active', 'trialing', 'past_due'].includes(p.status) ? p : null;
 
 async function houseRows(env, d, co, plan) {
-  const { results } = await d.prepare("SELECT id, house, maker, status, pub, paid, off, ts, gross, website FROM tah_jobs WHERE co=? AND status NOT IN ('replaced') ORDER BY ts").bind(co).all();
+  const { results } = await d.prepare("SELECT id, house, maker, status, pub, paid, off, ts, gross, website, opts FROM tah_jobs WHERE co=? AND status NOT IN ('replaced') ORDER BY ts").bind(co).all();
   const now = Date.now(), out = [];
   for (const r of results) {
     const res = (await env.TAHKV.get(`job/${r.id}/out/result.json`, 'json')) || {};
@@ -166,7 +175,7 @@ async function houseRows(env, d, co, plan) {
     out.push({ id: r.id, house: r.house, maker: r.maker, area: area ? Math.round(area) : null, state, label, ts: r.ts,
       days: state === 'preview' && r.pub ? Math.max(0, Math.ceil((Number(r.pub) + TRIAL_DAYS * DAY - now) / DAY)) : null,
       fix, thumb: !!(await env.TAHKV.get(`job/${r.id}/out/thumb.jpg`, 'stream').then(s => { if (s) s.cancel(); return s; })),
-      brand: res.brand || null, website: r.website || '' });
+      brand: res.brand || null, website: r.website || '', own: r.opts || null });
   }
   return out;
 }
@@ -175,6 +184,7 @@ async function home(env, h, co, email) {
   const d = await h.db(env); await dashTables(env);
   const plan = activePlan(await planRow(d, co, email));
   const houses = await houseRows(env, d, co, plan);
+  const opts0 = await optsOf(env, co);
   const now = Date.now();
   const [cur, prev] = await Promise.all([evCounts(d, co, now - 30 * DAY, now), evCounts(d, co, now - 60 * DAY, now - 30 * DAY)]);
   const inqN = await d.prepare('SELECT job, COUNT(*) n FROM tah_inq WHERE co=? AND ts>? GROUP BY job').bind(co, now - 30 * DAY).all();
@@ -183,6 +193,7 @@ async function home(env, h, co, email) {
   const inqPrev = (await d.prepare('SELECT COUNT(*) n FROM tah_inq WHERE co=? AND ts>? AND ts<=?').bind(co, now - 60 * DAY, now - 30 * DAY).first()).n;
   const fresh = (await d.prepare('SELECT COUNT(*) n FROM tah_inq WHERE co=? AND seen IS NULL').bind(co).first()).n;
   const week = (await d.prepare('SELECT COUNT(*) n FROM tah_inq WHERE co=? AND ts>?').bind(co, now - 7 * DAY).first()).n;
+  for (const x of houses) { x.choices = choicesFor(opts0, x.own); delete x.own; delete x.choices.own; }
   for (const x of houses) Object.assign(x, cur.per[x.id] || { visitors: 0, designed: 0, ar: 0 }, { inquiries: inqBy[x.id] || 0 });
   const { results: inq } = await d.prepare('SELECT id, ts, job, house, name, email, phone, rows, plot, stage, timing, info, photos, seen FROM tah_inq WHERE co=? ORDER BY ts DESC LIMIT 200').bind(co).all();
   const m = await h.makerOf(env, co);
@@ -252,10 +263,24 @@ export async function handleDash(request, env, ctx, h, who, parts) {
     return json({ ok: true });
   }
   if (what === 'opts') {
-    const x = await body(), o = cleanOpts(x.opts);
+    const x = await body();
     await h.makerOf(env, co);
-    await d.prepare('UPDATE tah_maker SET opts=? WHERE co=?').bind(JSON.stringify(o), co).run();
-    return json({ ok: true, opts: o });
+    const cur = (await optsOf(env, co)) || {};
+    if (x.brand !== undefined) {   // Brand page
+      const b = cleanOpts({ brand: x.brand }).brand; if (b) cur.brand = b; else delete cur.brand;
+      await d.prepare('UPDATE tah_maker SET opts=? WHERE co=?').bind(JSON.stringify(cur), co).run();
+      return json({ ok: true, opts: cur });
+    }
+    // Options page: one house. Houses that still follow the company default keep what they show now;
+    // this house's choices become the default for houses that come later.
+    const row = await own(x.id); if (!row) return fail(404, 'not_found', 'No such house.');
+    const o = cleanOpts(x.opts), mine = { off: o.off, hide: o.hide, noCustom: o.noCustom };
+    const was = JSON.stringify({ off: cur.off || {}, hide: cur.hide || [], noCustom: cur.noCustom || [] });
+    await d.prepare('UPDATE tah_jobs SET opts=? WHERE co=? AND opts IS NULL AND id<>?').bind(was, co, row.id).run();
+    await d.prepare('UPDATE tah_jobs SET opts=? WHERE id=?').bind(JSON.stringify(mine), row.id).run();
+    const next = { ...cur, ...mine }; if (Object.keys(o.own).length) next.own = o.own; else delete next.own;
+    await d.prepare('UPDATE tah_maker SET opts=? WHERE co=?').bind(JSON.stringify(next), co).run();
+    return json({ ok: true, opts: next, choices: mine });
   }
   if (what === 'team') {
     const x = await body(), e = String(x.email || '').trim().toLowerCase();
