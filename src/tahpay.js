@@ -63,7 +63,7 @@ async function prices(env) {
   for (const [n, pl] of Object.entries(PLANS)) {
     if (!map[`tah${n}_m`] || !map[`tah${n}_y`]) {
       // one product per plan with a monthly and a yearly price
-      const prod = await stripe(env, 'POST', 'products', { name: `Try a House – ${pl.name}`, statement_descriptor: DESCRIPTOR, metadata: { tah: `tah${n}`, houses: n } });
+      const prod = await stripe(env, 'POST', 'products', { name: `${pl.name} (Try a House)`, statement_descriptor: DESCRIPTOR, metadata: { tah: `tah${n}`, houses: n } });
       for (const [per, interval] of [['m', 'month'], ['y', 'year']]) {
         if (map[`tah${n}_${per}`]) continue;
         const p = await stripe(env, 'POST', 'prices', { product: prod.id, currency: 'eur', unit_amount: pl[per], lookup_key: `tah${n}_${per}`,
@@ -75,6 +75,16 @@ async function prices(env) {
   if (!map.tah_install) await mk(INSTALL.name, 'tah_install', INSTALL.amount, null);
   await env.TAHKV.put('stripe/prices', JSON.stringify(map));
   return map;
+}
+
+// Checkout's trial heading reads "Try <product>": the plan products are named "5 houses (Try a House)", not "Try a House – 5 houses"
+async function planNames(env, map) {
+  if (await env.TAHKV.get('stripe/names2')) return;
+  for (const [n, pl] of Object.entries(PLANS)) {
+    const pr = await stripe(env, 'GET', `prices/${map[`tah${n}_m`]}`);
+    if (pr && pr.product) await stripe(env, 'POST', `products/${pr.product}`, { name: `${pl.name} (Try a House)` });
+  }
+  await env.TAHKV.put('stripe/names2', '1');
 }
 
 async function webhookSecret(env) {
@@ -173,6 +183,7 @@ export async function handleCheckout(request, env, h) {
   const had = await d.prepare('SELECT 1 FROM tah_acct WHERE (co=? OR email=?) AND sub IS NOT NULL LIMIT 1').bind(co, email.toLowerCase()).first();
   const trial = !had;
   const p = await prices(env);
+  await planNames(env, p).catch(e => console.error('tah plan names', e && e.message));
   await ensureWebhook(env);
   let customer = acct && acct.customer;
   if (!customer) { const c = await stripe(env, 'GET', 'customers', { email, limit: 1 }); customer = c.data[0] && c.data[0].id; }
