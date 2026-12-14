@@ -320,11 +320,11 @@ export async function handleDash(request, env, ctx, h, who, parts) {
     if (img && typeof img === 'object' && img.size && img.size < 10 * 1048576 && /^image\//.test(img.type || '')) {
       key = `optreq/${id}`; await env.TAHKV.put(key, await img.arrayBuffer(), { metadata: { type: img.type } });
     }
-    const scope = form.get('scope') === 'house' && house ? 'house' : 'all';
+    const scope = house ? 'house' : 'all';   // the house page it was asked from
     await d.prepare('INSERT INTO tah_optreq (id, ts, co, email, text, link, scope, house, img, status) VALUES (?,?,?,?,?,?,?,?,?,?)')
       .bind(id, Date.now(), co, who.admin ? 'eva' : email, text, link, scope, house ? house.house : '', key, 'new').run();
     if (!who.admin) ctx.waitUntil(h.mailEva(env, `Try a House: valiku soov – ${co}`,
-      `${email} (${co}) soovib uut valikut${scope === 'house' && house ? ` majale ${house.house}` : ' kõigile majadele'}:\n\n${text}${link ? '\n\n' + link : ''}${key ? '\n\n(pilt kaasas)' : ''}\n\nhttps://tryahouse.com/admin/#requests`));
+      `${email} (${co}) soovib uut valikut${house ? ` (maja ${house.house})` : ''}:\n\n${text}${link ? '\n\n' + link : ''}${key ? '\n\n(pilt kaasas)' : ''}\n\nhttps://tryahouse.com/admin/#requests`));
     return json({ ok: true });
   }
   return fail(404, 'not_found', 'Unknown action.');
