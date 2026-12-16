@@ -73,7 +73,8 @@ export const MAIL_T = {
    "when": "When",
    "photos": "Plot photos",
    "replyMail": "Reply to this e-mail to write to {email} directly.",
-   "replyPhone": "Call or text {phone} to answer."
+   "replyPhone": "Call or text {phone} to answer.",
+   "demo": "Demo: this is how your buyers’ inquiries reach you."
   },
   "d1": {
    "subject": "{house} on your own plot",
@@ -207,7 +208,8 @@ export const MAIL_T = {
    "when": "Millal",
    "photos": "Pildid krundilt",
    "replyMail": "Vasta sellele kirjale, et kirjutada otse aadressile {email}.",
-   "replyPhone": "Vastamiseks helista või kirjuta numbrile {phone}."
+   "replyPhone": "Vastamiseks helista või kirjuta numbrile {phone}.",
+   "demo": "Demo: just nii jõuavad sinu ostjate päringud sinuni."
   },
   "d1": {
    "subject": "{house} sinu enda krundil",
@@ -341,7 +343,8 @@ export const MAIL_T = {
    "when": "Aikataulu",
    "photos": "Kuvat tontilta",
    "replyMail": "Vastaa tähän viestiin, niin vastauksesi menee suoraan osoitteeseen {email}.",
-   "replyPhone": "Vastaa soittamalla tai tekstiviestillä numeroon {phone}."
+   "replyPhone": "Vastaa soittamalla tai tekstiviestillä numeroon {phone}.",
+   "demo": "Demo: juuri näin ostajiesi tarjouspyynnöt tulevat sinulle."
   },
   "d1": {
    "subject": "{house} omalla tontillasi",
@@ -475,7 +478,8 @@ export const MAIL_T = {
    "when": "När",
    "photos": "Bilder på tomten",
    "replyMail": "Svara på det här mejlet för att skriva direkt till {email}.",
-   "replyPhone": "Ring eller sms:a {phone} för att svara."
+   "replyPhone": "Ring eller sms:a {phone} för att svara.",
+   "demo": "Demo: så här når dina köpares förfrågningar dig."
   },
   "d1": {
    "subject": "{house} på din egen tomt",
@@ -609,7 +613,8 @@ export const MAIL_T = {
    "when": "Når",
    "photos": "Bilder av tomten",
    "replyMail": "Svar på denne e-posten for å skrive direkte til {email}.",
-   "replyPhone": "Ring eller send SMS til {phone} for å svare."
+   "replyPhone": "Ring eller send SMS til {phone} for å svare.",
+   "demo": "Demo: slik kommer forespørslene fra kjøperne dine fram til deg."
   },
   "d1": {
    "subject": "{house} på din egen tomt",
@@ -743,7 +748,8 @@ export const MAIL_T = {
    "when": "Zeitpunkt",
    "photos": "Fotos vom Grundstück",
    "replyMail": "Antworten Sie auf diese E-Mail, um direkt an {email} zu schreiben.",
-   "replyPhone": "Rufen Sie {phone} an oder schreiben Sie eine SMS."
+   "replyPhone": "Rufen Sie {phone} an oder schreiben Sie eine SMS.",
+   "demo": "Demo: So kommen die Anfragen Ihrer Käufer bei Ihnen an."
   },
   "d1": {
    "subject": "{house} auf Ihrem eigenen Grundstück",

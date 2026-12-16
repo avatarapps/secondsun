@@ -19,7 +19,7 @@ import { handleCheckout, handleStripeHook, handleLogin, handleSession, handleAcc
 import { upsertContact, handleUnsub, handleOpen, hot, pixel, contacts, csv, followUps, contactTable, followList } from './tahcrm.js';
 import { handleProspect, handleClaim, adminProspects, expireProspects, makerLangs, mailLang, prospectCols, hvClient, importHv } from './tahprosp.js';
 import { mail as mailT, makerHtml as makerHtmlL, langOk, t as tMail } from './tahmail.js';
-import { siteTables, uploadScan, scanDone, handleScan, weeklyRescan } from './tahsite.js';
+import { siteTables, uploadScan, scanDone, handleScan, weeklyRescan, LANGS_OK } from './tahsite.js';
 import { coOf, handleDash, adminOverview, adminRequests, adminRequestDone, adminRequestImg, optsOf, brandWith, choicesFor, saveInquiry, seenOn, embedJs } from './tahdash.js';
 export { seenOn, embedJs };
 
@@ -565,8 +565,46 @@ async function handleAdd(request, env, ctx, id, buildMime) {
 }
 // buyers' inquiries from the house page go to the manufacturer (reply-to = buyer); Eva gets a copy (hot signal)
 const IMG = { png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', webp: 'image/webp', heic: 'image/heic' };
+// the homepage demo (/demo/): the inquiry goes to the visitor's own address, as a maker would get it (Eva 16.12)
+async function handleDemoInquiry(request, env, ctx, buildMime) {
+  const ip = await ipKey(request), hour = `rl/dinq/${ip}/${Math.floor(Date.now() / 36e5)}`, day = `rl/dinq/${ip}/d${Math.floor(Date.now() / 864e5)}`;
+  const [h, dd] = await Promise.all([env.TAHKV.get(hour), env.TAHKV.get(day)]);
+  if (Number(h || 0) >= 3 || Number(dd || 0) >= 8) return fail(429, 'rate', 'Too many requests. Please try again later.');
+  let form, meta; try { form = await request.formData(); meta = JSON.parse(String(form.get('meta') || '')); } catch { return fail(400, 'form', 'Could not read the form.'); }
+  if (clean(meta.website, 200)) return json({ ok: true });   // honeypot
+  const line = (v, n = 200) => clean(v, n).replace(/\s+/g, ' ').trim();
+  const email = line(meta.email || meta.contact, 200);
+  if (!EMAIL_RE.test(email)) return fail(400, 'email', 'Please check the e-mail address.');
+  await Promise.all([env.TAHKV.put(hour, String(Number(h || 0) + 1), { expirationTtl: 7200 }), env.TAHKV.put(day, String(Number(dd || 0) + 1), { expirationTtl: 172800 })]);
+  const L = LANGS_OK.includes(new URL(request.url).searchParams.get('l')) ? new URL(request.url).searchParams.get('l') : 'en';
+  const I = (k, v) => tMail(L, 'inquiry.' + k, v || {});
+  const house = line(meta.house, 120) || 'Sume', name = line(meta.name);
+  const rows = Array.isArray(meta.summary) ? meta.summary.slice(0, 20).map(r => line(r && r[0], 60) + ': ' + line(r && r[1])) : [];
+  const attachments = [];
+  let total = 0;
+  for (const f of form.getAll('files').filter(f => f && typeof f === 'object' && f.size > 0).slice(0, 5)) {
+    const ext = extOf(safeName(f.name)); if (!IMG[ext] || f.size > 10 * 1048576) continue;
+    total += f.size; if (total > 15 * 1048576) break;
+    const b = new Uint8Array(await f.arrayBuffer()); let bin = ''; for (let i = 0; i < b.length; i += 0x8000) bin += String.fromCharCode(...b.subarray(i, i + 0x8000));
+    attachments.push({ content: btoa(bin), filename: safeName(f.name), type: IMG[ext], disposition: 'attachment' });
+  }
+  const text = [tMail(L, 'inquiry.demo'), '', I('title', { house }), '', ...rows, '',
+    `${I('name')}: ${name || '—'}`, `${I('email')}: ${email}`, `${I('phone')}: ${line(meta.phone, 60) || '—'}`, `${I('plot')}: ${line(meta.plot, 300) || '—'}`,
+    `${I('stage')}: ${line(meta.stage, 60) || '—'}`, `${I('when')}: ${line(meta.timing, 60) || '—'}`, '', clean(meta.info, 2000),
+    attachments.length ? `${I('photos')}: ${attachments.map(a => a.filename).join(', ')}` : '', '', 'https://tryahouse.com' + (L === 'en' ? '/' : `/${L}/`)].join('\n');
+  if (!env.MAKER_EMAIL) return fail(503, 'not_configured', 'Sending is not set up.');
+  try {
+    await env.MAKER_EMAIL.send({ from: { email: MAKER_FROM, name: 'Try a House' }, to: email,
+      subject: I('subject', { house }) + (name ? ' – ' + name : ''), text, ...(attachments.length ? { attachments } : {}) });
+  } catch (e) { console.error('tah demo inquiry', e && (e.code || e.message)); return fail(502, 'send', 'Could not send. Please try again.'); }
+  ctx.waitUntil(mailEva(env, buildMime, `Try a House: DEMO-PÄRING – ${email}`,
+    `Keegi proovis avalehe demos päringut ja sai selle oma aadressile ${email} (${L}).\nMaja: ${house}\n${rows.join('\n')}`));
+  return json({ ok: true });
+}
+
 async function handleInquiry(request, env, ctx, id, buildMime) {
   if (request.method !== 'POST') return fail(405, 'method', 'POST only.');
+  if (id === 'demo') return handleDemoInquiry(request, env, ctx, buildMime);
   if (!ID_RE.test(id)) return fail(404, 'not_found', 'No such house.');
   const d = await db(env), row = await d.prepare('SELECT * FROM tah_jobs WHERE id=?').bind(id).first();
   if (!row) return fail(404, 'not_found', 'No such house.');
