@@ -375,13 +375,13 @@ export const MAIL_T = {
    "done": "Emme lähetä sinulle enää viestejä esikatselusta. Viestit taloistasi ja tilistäsi tulevat edelleen."
   },
   "scan1": {
-   "subject": "Löysimme sivustoltasi {site} 1 talon",
+   "subject": "Löysimme 1 talon sivustolta {site}",
    "head": "Löysimme *1 talon*",
    "body": "Valitse talo, jonka haluat nähdä 3D:nä ja omalla tontillasi. Emme tee mitään ennen kuin valitset.",
    "button": "Valitse talo"
   },
   "scan": {
-   "subject": "Löysimme sivustoltasi {site} {n} taloa",
+   "subject": "Löysimme {n} taloa sivustolta {site}",
    "head": "Löysimme *{n} taloa*",
    "body": "Valitse talo, jonka haluat nähdä 3D:nä ja omalla tontillasi. Emme tee mitään ennen kuin valitset.",
    "button": "Valitse talo"
@@ -395,11 +395,11 @@ export const MAIL_T = {
   "newsite": {
    "subject": "Uutta sivustollasi: {house}",
    "head": "Uutta sivustollasi: *{house}*",
-   "body": "Löysimme sivustoltasi {site} talon {house}. Lisätäänkö se?",
+   "body": "Löysimme sivustolta {site} talon {house}. Lisätäänkö se?",
    "button": "Lisää"
   },
   "web": {
-   "line": "Tehty sivustosi pohjalta. Lisää omat piirustuksesi, niin mitat ovat tarkat."
+   "line": "Tehty sivustosi pohjalta. Lisää omat piirustuksesi, niin mitoista tulee tarkat."
   }
  },
  "sv": {
@@ -779,19 +779,19 @@ export const MAIL_T = {
   "scan1": {
    "subject": "Wir haben 1 Haus auf {site} gefunden",
    "head": "Wir haben *1 Haus* gefunden",
-   "body": "Wählen Sie das Haus, das Sie in 3D und auf Ihrem eigenen Grundstück sehen möchten. Wir erstellen nichts, bevor Sie gewählt haben.",
+   "body": "Wählen Sie das Haus, das Sie in 3D und auf Ihrem eigenen Grundstück sehen möchten. Wir erstellen erst etwas, wenn Sie ausgewählt haben.",
    "button": "Haus wählen"
   },
   "scan": {
    "subject": "Wir haben {n} Häuser auf {site} gefunden",
    "head": "Wir haben *{n} Häuser* gefunden",
-   "body": "Wählen Sie das Haus, das Sie in 3D und auf Ihrem eigenen Grundstück sehen möchten. Wir erstellen nichts, bevor Sie gewählt haben.",
+   "body": "Wählen Sie das Haus, das Sie in 3D und auf Ihrem eigenen Grundstück sehen möchten. Wir erstellen erst etwas, wenn Sie ausgewählt haben.",
    "button": "Haus wählen"
   },
   "scan0": {
    "subject": "{site}: wir brauchen die Pläne",
    "head": "Keine Pläne *gefunden*",
-   "body": "Wir haben {site} durchgesehen, aber keine Hauspläne gefunden, aus denen wir ein Modell erstellen können. Laden Sie die Pläne eines Hauses hoch – wir erstellen es kostenlos.",
+   "body": "Wir haben {site} durchgesehen, aber keine Hauspläne gefunden, aus denen wir ein Modell erstellen könnten. Laden Sie die Pläne eines Hauses hoch – wir erstellen es kostenlos.",
    "button": "Pläne hochladen"
   },
   "newsite": {
