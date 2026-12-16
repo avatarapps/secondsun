@@ -393,15 +393,19 @@ async function handleUpload(request, env, ctx, buildMime) {
   if (!env.TAHKV) return fail(503, 'not_configured', 'Storage is not configured.');
   if (Number(request.headers.get('content-length') || 0) > MAX_TOTAL + 1024 * 1024) return fail(413, 'too_large', 'Files are too large (max 60 MB in total).');
   let form; try { form = await request.formData(); } catch { return fail(400, 'bad_form', 'Could not read the form.'); }
-  const maker = clean(form.get('maker'), 120), house = clean(form.get('house'), 120);
+  const maker = clean(form.get('maker'), 120);
   const email = clean(form.get('email'), 200), note = clean(form.get('note'), 2000);
-  const website = cleanSite(form.get('site'));
+  // "Or paste your website" (Eva 16.12): no files, only the maker's site; the drawings chat's PDF finder picks a house there
+  const fromSite = cleanSite(form.get('fromsite'));
+  const website = cleanSite(form.get('site')) || (fromSite ? fromSite.split('/')[0] : '');
+  const house = clean(form.get('house'), 120) || (fromSite ? fromSite.split('/')[0].replace(/^www\./, '') : '');
   const src = REF_RE.test(String(form.get('ref') || '')) ? String(form.get('ref')) : null;
   const gross = parseFloat(String(form.get('gross') || '').replace(',', '.'));
   if (!maker || !house) return fail(400, 'missing', 'Add the company and house name.');
   if (!EMAIL_RE.test(email)) return fail(400, 'email', 'Please check the e-mail address.');
   if (clean(form.get('website'), 100)) return json({ ok: true, id: newId() });   // honeypot
-  const { kept, err: fileErr } = await takeFiles(form);
+  const hasFiles = form.getAll('files').some(f => f && typeof f === 'object' && f.size > 0);
+  const { kept, err: fileErr } = hasFiles || !fromSite ? await takeFiles(form) : { kept: [] };
   if (fileErr) return fileErr;
   // Õige x-tah-token (Eva / jooniste test): päevalimiit ei kehti, kirju ei saadeta, ei loe tootjate limiidi hulka.
   const trusted = tokenOk(request, env);
@@ -422,7 +426,7 @@ async function handleUpload(request, env, ctx, buildMime) {
     if (!same) extraOf = prev.find(r => r.status !== 'failed') || null;
   }
   // the same house again: the new files join the earlier job (same id, same link) and it runs again
-  if (same) {
+  if (same && kept.length) {
     let okey = same.okey;
     if (!okey) { okey = newKey(); await d.prepare('UPDATE tah_jobs SET okey=? WHERE id=?').bind(okey, same.id).run(); }
     ctx.waitUntil((async () => {
@@ -437,9 +441,17 @@ async function handleUpload(request, env, ctx, buildMime) {
   for (const f of kept) await env.TAHKV.put(`job/${id}/in/${f.name}`, f.bytes);
   const job = { maker, house, files: kept.map(f => f.name) };
   if (website) job.website = website;
+  if (!kept.length && fromSite) { job.find_from = 'https://' + fromSite; job.house_from_site = !clean(form.get('house'), 120); }
   if (gross > 0 && gross < 5000) job.gross_m2 = gross;
   if (note) job.note = note;
   await env.TAHKV.put(`job/${id}/in/job.json`, JSON.stringify(job, null, 1));
+  // the language of the page they uploaded from: their house page and mails speak it (until they choose otherwise)
+  const ul = String(form.get('lang') || '');
+  if (['et', 'fi', 'sv', 'no', 'de', 'en'].includes(ul)) {
+    await prospectCols(env);
+    const m = await makerOf(env, co), cur = await d.prepare('SELECT langs FROM tah_maker WHERE co=?').bind(m.co).first();
+    if (!cur || !cur.langs) await d.prepare('UPDATE tah_maker SET langs=? WHERE co=?').bind(JSON.stringify([ul]), m.co).run();
+  }
   await d.prepare('INSERT INTO tah_jobs (id, ts, updated, maker, house, email, note, gross, files, status, runs, ip, src, co, hk, reasons, website, okey) VALUES (?,?,?,?,?,?,?,?,?,?,0,?,?,?,?,?,?,?)')
     .bind(id, Date.now(), Date.now(), maker, house, email, note, job.gross_m2 || null, JSON.stringify(kept.map(f => ({ name: f.name, size: f.bytes.length }))),
       extraOf ? 'extra' : 'queued', ip, src, co, hk, extraOf ? JSON.stringify([`2. maja soov: tasuta maja on „${extraOf.house}“`]) : null, website || null, okey).run();
@@ -453,7 +465,7 @@ async function handleUpload(request, env, ctx, buildMime) {
     if (trusted) return;
     await mailMaker(env, 'upload', { house, email, ip, okey }, id);
     await mailEva(env, buildMime, `Try a House: uus maja – ${maker}, ${house}`,
-      `${maker} laadis üles maja „${house}“ (${kept.length} faili).\nE-post: ${email}\n${website ? 'Koduleht: ' + website + '\n' : ''}${note ? 'Märkus: ' + note + '\n' : ''}` +
+      (job.find_from ? `${maker} andis ainult kodulehe: ${job.find_from}\nJooniste otsija leiab sealt maja.` : `${maker} laadis üles maja „${house}“ (${kept.length} faili).`) + `\nE-post: ${email}\n${website ? 'Koduleht: ' + website + '\n' : ''}${note ? 'Märkus: ' + note + '\n' : ''}` +
       (err ? `\nTöö käivitamine ebaõnnestus: ${err}\n` : '\nTöö käivitus.\n') + `\nJärjekord: https://tryahouse.com/admin/#${id}`);
   })());
   return json({ ok: true, id, o: okey });
@@ -636,6 +648,9 @@ async function handleDone(request, env, ctx, id, buildMime) {
   const resText = typeof form.get('result') === 'string' ? form.get('result') : await (form.get('result') || new Blob(['{}'])).text();
   let res; try { res = JSON.parse(resText); } catch { res = { status: 'review', reasons: ['Torustik ei andnud loetavat tulemust.'] }; }
   await env.TAHKV.put(`job/${id}/out/result.json`, resText);
+  // a house found on the maker's website ("Or paste your website"): the finder names it (result.house)
+  const named = clean(res.house, 120);
+  if (named) { const j = await env.TAHKV.get(`job/${id}/in/job.json`, 'json'); if (j && j.house_from_site) { await d.prepare('UPDATE tah_jobs SET house=?, hk=? WHERE id=?').bind(named, houseKey(named), id).run(); row.house = named; } }
   const model = form.get('model');
   if (model && typeof model === 'object' && model.size) await env.TAHKV.put(`job/${id}/out/model.glb`, await model.arrayBuffer());
   const usdz = form.get('usdz');   // the App Clip's model (iOS 1.1.0+), served at /api/tah/model/<id>.usdz

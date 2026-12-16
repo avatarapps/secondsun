@@ -364,6 +364,20 @@ async function handleTryAHouse(request, env, ctx, url) {
     return Response.redirect(url.toString(), 301);
   }
   if (url.pathname.startsWith('/api/tah/')) return handleTah(request, env, ctx, url, buildMime);   // src/tah.js
+  // the homepage in the visitor's language (Eva 16.12): their own choice (cookie), else the browser's; search engines get English
+  if (url.pathname === '/' && request.method === 'GET') {
+    const L = ['et', 'fi', 'sv', 'no', 'de'];
+    const ck = ((request.headers.get('cookie') || '').match(/(?:^|;\s*)tah-lang=([a-z]{2})/) || [])[1];
+    let to = ck && ck !== 'en' && L.includes(ck) ? ck : null;
+    if (!ck && !/bot|crawl|spider|slurp|preview|lighthouse|facebookexternalhit/i.test(request.headers.get('user-agent') || '')) {
+      for (const part of (request.headers.get('accept-language') || '').split(',')) {
+        let l = part.trim().split(';')[0].toLowerCase().slice(0, 2); if (l === 'nb' || l === 'nn') l = 'no';
+        if (l === 'en') break;
+        if (L.includes(l)) { to = l; break; }
+      }
+    }
+    if (to) return new Response(null, { status: 302, headers: { location: `https://tryahouse.com/${to}/${url.search}`, 'cache-control': 'no-store', vary: 'accept-language, cookie' } });
+  }
   // iOS app + App Clip "Try a House" (homeview-ios 1.1.0): associated domains appclips:/applinks:tryahouse.com
   if (url.pathname === '/.well-known/apple-app-site-association') {
     const team = env.HV_TEAM_ID;
