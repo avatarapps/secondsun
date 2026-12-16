@@ -16,6 +16,7 @@
 // Who belongs to a company (Eva 11.12): an address on the company's own domain gets in by itself; anyone else
 // (Gmail too) only when someone in the team adds them. If the first house came from a Gmail address, that address
 // is the company and everyone else is added. Table tah_team keeps who joined how, and who was removed.
+import { dashSite, dashSiteAction } from './tahsite.js';
 import { mail, LANGS } from './tahmail.js';
 import { makerLangs, setMakerLangs, prospectCols } from './tahprosp.js';
 import { PLANS, snippet, iframeSnippet } from './tahpay.js';
@@ -159,7 +160,7 @@ async function planRow(d, co, email) {
 const activePlan = (p) => p && ['active', 'trialing', 'past_due'].includes(p.status) ? p : null;
 
 async function houseRows(env, d, co, plan, had) {
-  const { results } = await d.prepare("SELECT id, house, maker, status, pub, paid, off, ts, gross, website, opts FROM tah_jobs WHERE co=? AND status NOT IN ('replaced') ORDER BY ts").bind(co).all();
+  const { results } = await d.prepare("SELECT id, house, maker, status, pub, paid, off, ts, gross, website, opts, fromweb FROM tah_jobs WHERE co=? AND status NOT IN ('replaced','gone') ORDER BY ts").bind(co).all();
   const now = Date.now(), out = [];
   for (const r of results) {
     const res = (await env.TAHKV.get(`job/${r.id}/out/result.json`, 'json')) || {};
@@ -177,7 +178,7 @@ async function houseRows(env, d, co, plan, had) {
     out.push({ id: r.id, house: r.house, maker: r.maker, area: area ? Math.round(area) : null, state, label, ts: r.ts,
       days: null,
       fix, thumb: !!(await env.TAHKV.get(`job/${r.id}/out/thumb.jpg`, 'stream').then(s => { if (s) s.cancel(); return s; })),
-      brand: res.brand || null, website: r.website || '', own: r.opts || null });
+      brand: res.brand || null, website: r.website || '', own: r.opts || null, web: r.fromweb === 1 });
   }
   return out;
 }
@@ -243,7 +244,12 @@ export async function handleDash(request, env, ctx, h, who, parts) {
       const t = await d.prepare('SELECT lang FROM tah_team WHERE email=?').bind(String(email).toLowerCase()).first();
       out.mylang = (t && t.lang) || null;
     } catch (e) { console.error('tah dash langs', e && e.message); }
+    try { out.web = await dashSite(env, h.siteKit(), d, co); } catch (e) { console.error('tah dash site', e && e.message); }   // "From your website"
     return json(out);
+  }
+  if (/^site-/.test(what || '') && request.method === 'POST') {
+    const r = await dashSiteAction(request, env, ctx, h.siteKit(), d, who, what, await body());
+    if (r) return r;
   }
   if (what === 'langs' && request.method === 'POST') {   // which languages buyers get (several possible, the first is the default)
     const x = await body(), list = await setMakerLangs(env, h, co, x.langs);

@@ -19,6 +19,7 @@ import { handleCheckout, handleStripeHook, handleLogin, handleSession, handleAcc
 import { upsertContact, handleUnsub, handleOpen, hot, pixel, contacts, csv, followUps, contactTable, followList } from './tahcrm.js';
 import { handleProspect, handleClaim, adminProspects, expireProspects, makerLangs, mailLang, prospectCols, hvClient, importHv } from './tahprosp.js';
 import { mail as mailT, makerHtml as makerHtmlL, langOk, t as tMail } from './tahmail.js';
+import { siteTables, uploadScan, scanDone, handleScan, weeklyRescan } from './tahsite.js';
 import { coOf, handleDash, adminOverview, adminRequests, adminRequestDone, adminRequestImg, optsOf, brandWith, choicesFor, saveInquiry, seenOn, embedJs } from './tahdash.js';
 export { seenOn, embedJs };
 
@@ -88,7 +89,7 @@ async function db(env) {
   if (schemaDone) return env.HVLOG;
   await env.HVLOG.exec("CREATE TABLE IF NOT EXISTS tah_jobs (id TEXT PRIMARY KEY, ts INTEGER, updated INTEGER, maker TEXT, house TEXT, email TEXT, note TEXT, gross REAL, files TEXT, status TEXT, reasons TEXT, runs INTEGER DEFAULT 0, ip TEXT, src TEXT, co TEXT, hk TEXT, website TEXT, okey TEXT, pub INTEGER, paid INTEGER)");
   await env.HVLOG.exec('CREATE TABLE IF NOT EXISTS tah_ev (ts INTEGER, v TEXT, s TEXT, d TEXT, p TEXT, ref TEXT, country TEXT, src TEXT)');
-  for (const [t, cs] of [['tah_jobs', ['src', 'co', 'hk', 'website', 'okey', 'pub INTEGER', 'paid INTEGER']], ['tah_ev', ['src']]]) {   // tables made before these columns existed
+  for (const [t, cs] of [['tah_jobs', ['src', 'co', 'hk', 'website', 'okey', 'pub INTEGER', 'paid INTEGER', 'sk', 'fromweb INTEGER']], ['tah_ev', ['src']]]) {   // tables made before these columns existed
     const cols = (await env.HVLOG.prepare(`PRAGMA table_info(${t})`).all()).results.map(c => c.name);
     for (const c of cs) { const [name, type = 'TEXT'] = c.split(' '); if (!cols.includes(name)) await env.HVLOG.exec(`ALTER TABLE ${t} ADD COLUMN ${name} ${type}`); }
   }
@@ -236,7 +237,7 @@ const MAKER_MAIL = {
   // DRAFT (Eva has not approved yet): sent only with TAH_FIX_MAIL = "on"
   fix: (lang, house, link, fix) => mailT(lang, 'fix', { house, href: link, extraText: '\n' + fix.map(f => '- ' + f.text).join('\n'),
     extraHtml: '<br>' + fix.map(f => '· ' + escH(f.text)).join('<br>') }),
-  ready: (lang, house, link) => mailT(lang, 'ready', { house, href: link }),
+  ready: (lang, house, link, x) => mailT(lang, 'ready', { house, href: link, ...(x && x.web ? { extraText: '\n\n' + tMail(lang, 'web.line'), extraHtml: '<br><br>' + escH(tMail(lang, 'web.line')) } : {}) }),
 };
 const houseLink = (id) => `https://tryahouse.com/h/${id}`;   // one link for the maker and everyone they share it with
 async function mailMaker(env, kind, row, id, extra) {
@@ -252,6 +253,12 @@ async function mailMaker(env, kind, row, id, extra) {
   } catch (e) { console.error('tah maker mail', e && (e.code || e.message)); }
 }
 
+// a mail of any kind in tahmailtext.js to a maker address (scans, "new on your website")
+async function mailMakerKind(env, to, lang, kind, vars) {
+  if (env.TAH_MAKER_MAIL !== 'on' || !env.MAKER_EMAIL || !EMAIL_RE.test(to || '')) return;
+  try { const m = mailT(lang, kind, vars); await env.MAKER_EMAIL.send({ from: { email: MAKER_FROM, name: 'Try a House' }, to, subject: m.subject, text: m.text, html: m.html }); }
+  catch (e) { console.error('tah maker mail', kind, e && (e.code || e.message)); }
+}
 async function dispatch(env, id) {
   if (!env.GITHUB_DISPATCH_TOKEN) return 'GITHUB_DISPATCH_TOKEN is not set';
   const r = await fetch(`https://api.github.com/repos/${REPO}/dispatches`, {
@@ -383,8 +390,10 @@ async function appendFiles(env, d, id, kept, website) {
     await env.TAHKV.put(`job/${id}/in/${n}`, f.bytes);
   }
   if (website) job.website = website;
+  // a house made from the website: the maker's own drawings win, it is built again from them (Eva 16.12)
+  if (kept.length && job.find_from) { job.was_from_site = { find_from: job.find_from, site_house: job.site_house || null }; delete job.find_from; delete job.site_house; delete job.house_from_site; }
   await env.TAHKV.put(`job/${id}/in/job.json`, JSON.stringify(job, null, 1));
-  await d.prepare("UPDATE tah_jobs SET files=?, status='queued', updated=?, website=COALESCE(?, website) WHERE id=?").bind(JSON.stringify(list), Date.now(), website || null, id).run();
+  await d.prepare("UPDATE tah_jobs SET files=?, status='queued', updated=?, website=COALESCE(?, website), fromweb=CASE WHEN ? THEN 0 ELSE fromweb END WHERE id=?").bind(JSON.stringify(list), Date.now(), website || null, kept.length ? 1 : 0, id).run();
   return startJob(env, id);
 }
 
@@ -405,6 +414,14 @@ async function handleUpload(request, env, ctx, buildMime) {
   if (!EMAIL_RE.test(email)) return fail(400, 'email', 'Please check the e-mail address.');
   if (clean(form.get('website'), 100)) return json({ ok: true, id: newId() });   // honeypot
   const hasFiles = form.getAll('files').some(f => f && typeof f === 'object' && f.size > 0);
+  const siteHouse = clean(form.get('site_house'), 80);
+  // TAH_SCAN = "on" once the pipeline reads job.json scan_site (drawings chat); until then a website still builds one house
+  if (env.TAH_SCAN === 'on' && fromSite && !hasFiles && !siteHouse && !tokenOk(request, env)) {
+    if (!maker) return fail(400, 'missing', 'Add the company name.');
+    if (!EMAIL_RE.test(email)) return fail(400, 'email', 'Please check the e-mail address.');
+    if (clean(form.get('website'), 100)) return json({ ok: true, scan: newId() });   // honeypot
+    return uploadScan(request, env, ctx, siteKit(buildMime), { maker, email, site: fromSite, lang: String(form.get('lang') || ''), src, trusted: false });
+  }
   const { kept, err: fileErr } = hasFiles || !fromSite ? await takeFiles(form) : { kept: [] };
   if (fileErr) return fileErr;
   // Õige x-tah-token (Eva / jooniste test): päevalimiit ei kehti, kirju ei saadeta, ei loe tootjate limiidi hulka.
@@ -441,7 +458,7 @@ async function handleUpload(request, env, ctx, buildMime) {
   for (const f of kept) await env.TAHKV.put(`job/${id}/in/${f.name}`, f.bytes);
   const job = { maker, house, files: kept.map(f => f.name) };
   if (website) job.website = website;
-  if (!kept.length && fromSite) { job.find_from = 'https://' + fromSite; job.house_from_site = !clean(form.get('house'), 120); }
+  if (!kept.length && fromSite) { job.find_from = 'https://' + fromSite; job.house_from_site = !clean(form.get('house'), 120); if (siteHouse) job.site_house = siteHouse; }
   if (gross > 0 && gross < 5000) job.gross_m2 = gross;
   if (note) job.note = note;
   await env.TAHKV.put(`job/${id}/in/job.json`, JSON.stringify(job, null, 1));
@@ -452,9 +469,10 @@ async function handleUpload(request, env, ctx, buildMime) {
     const m = await makerOf(env, co), cur = await d.prepare('SELECT langs FROM tah_maker WHERE co=?').bind(m.co).first();
     if (!cur || !cur.langs) await d.prepare('UPDATE tah_maker SET langs=? WHERE co=?').bind(JSON.stringify([ul]), m.co).run();
   }
-  await d.prepare('INSERT INTO tah_jobs (id, ts, updated, maker, house, email, note, gross, files, status, runs, ip, src, co, hk, reasons, website, okey) VALUES (?,?,?,?,?,?,?,?,?,?,0,?,?,?,?,?,?,?)')
+  await d.prepare('INSERT INTO tah_jobs (id, ts, updated, maker, house, email, note, gross, files, status, runs, ip, src, co, hk, reasons, website, okey, sk, fromweb) VALUES (?,?,?,?,?,?,?,?,?,?,0,?,?,?,?,?,?,?,?,?)')
     .bind(id, Date.now(), Date.now(), maker, house, email, note, job.gross_m2 || null, JSON.stringify(kept.map(f => ({ name: f.name, size: f.bytes.length }))),
-      extraOf ? 'extra' : 'queued', ip, src, co, hk, extraOf ? JSON.stringify([`2. maja soov: tasuta maja on „${extraOf.house}“`]) : null, website || null, okey).run();
+      extraOf ? 'extra' : 'queued', ip, src, co, hk, extraOf ? JSON.stringify([`2. maja soov: tasuta maja on „${extraOf.house}“`]) : null, website || null, okey,
+      job.find_from ? (siteHouse || null) : null, job.find_from ? 1 : null).run();
   if (extraOf) {
     ctx.waitUntil(mailEva(env, buildMime, `2. maja soov – ${maker}, ${email}, ${house}`,
       `${maker} (${email}) laadis üles teise maja „${house}“. Tasuta maja on „${extraOf.house}“.\nJoonised on salvestatud, mudelit ei tehtud.\n${note ? 'Märkus: ' + note + '\n' : ''}\nJärjekord: https://tryahouse.com/admin/#${id}`));
@@ -644,8 +662,16 @@ async function handleDone(request, env, ctx, id, buildMime) {
   const g = guard(request, env); if (g) return g;
   if (!ID_RE.test(id)) return fail(404, 'not_found', 'No such job.');
   const d = await db(env);
-  const row = await d.prepare('SELECT maker, house, email, ip, okey FROM tah_jobs WHERE id=?').bind(id).first();
-  if (!row) return fail(404, 'not_found', 'No such job.');
+  const row = await d.prepare('SELECT maker, house, email, ip, okey, co, fromweb FROM tah_jobs WHERE id=?').bind(id).first();
+  if (!row) {   // a website scan (tahsite.js)
+    const form = await request.formData();
+    const t = typeof form.get('result') === 'string' ? form.get('result') : await (form.get('result') || new Blob(['{}'])).text();
+    let res; try { res = JSON.parse(t); } catch { res = { status: 'error' }; }
+    await env.TAHKV.put(`job/${id}/out/result.json`, t);
+    const log = form.get('log');
+    if (log) await env.TAHKV.put(`job/${id}/out/log.txt`, typeof log === 'string' ? log.slice(-200000) : (await log.text()).slice(-200000));
+    return (await scanDone(env, ctx, siteKit(buildMime), id, res)) || fail(404, 'not_found', 'No such job.');
+  }
   const form = await request.formData();
   const resText = typeof form.get('result') === 'string' ? form.get('result') : await (form.get('result') || new Blob(['{}'])).text();
   let res; try { res = JSON.parse(resText); } catch { res = { status: 'review', reasons: ['Torustik ei andnud loetavat tulemust.'] }; }
@@ -677,7 +703,7 @@ async function handleDone(request, env, ctx, id, buildMime) {
     `Try a House: ${row.maker}, ${row.house} – ${status === 'published' ? 'avaldatud' : fixFor ? 'tootja peab lisama' : 'vajab vaatamist'}`,
     (status === 'published' ? `Kõik kontrollid läbisid, maja on avaldatud.\n${houseLink(id)}\n` :
       (fixFor ? 'Tootjalt on puudu:\n- ' + fixFor.map(f => f.text).join('\n- ') + '\n\n' : '') + 'Põhjused:\n- ' + (reasons.join('\n- ') || 'tundmatu')) + '\n\nJärjekord: https://tryahouse.com/admin/#' + id));
-  if (status === 'published') ctx.waitUntil(mailMaker(env, 'ready', row, id));
+  if (status === 'published') ctx.waitUntil(mailMaker(env, 'ready', row, id, { web: row.fromweb === 1 }));
   if (fixFor) ctx.waitUntil(mailMaker(env, 'fix', row, id, fixFor));
   return json({ ok: true, status });
 }
@@ -799,7 +825,11 @@ async function handleAdmin(request, env, ctx, parts, buildMime) {
 }
 
 // ---- router ---------------------------------------------------------------------------------------
-const helpers = (buildMime) => ({ db, companyKey, coOf, makerHtml, makerOf, setDomains, houseSlug, makeToken, readToken, hot, upsertContact,
+// what tahsite.js needs from here
+const siteKit = (buildMime) => ({ db, newId, newKey, dispatch, startJob, ipKey, companyKey, houseKey, upsertContact, makerOf, planOf, ownerOk, tokenOk, cleanSite,
+  HOLDS_FREE, TRUSTED_IP, mailMaker, mailMakerKind, mailLang: (e, email, co) => mailLang(e, helpers(buildMime), email, co),
+  mailEva: (e, subject, text) => mailEva(e, buildMime, subject, text) });
+const helpers = (buildMime) => ({ siteKit: () => siteKit(buildMime), db, companyKey, coOf, makerHtml, makerOf, setDomains, houseSlug, makeToken, readToken, hot, upsertContact,
   tokenOk, mailLang: (e, email, co) => mailLang(e, helpers(buildMime), email, co),
   mailEva: (e, subject, text) => mailEva(e, buildMime, subject, text) });
 // daily cron (worker.js): follow-up mails to makers in their preview (off until TAH_FOLLOWUP = "on")
@@ -807,6 +837,7 @@ export async function tahDaily(env, buildMime) {
   await db(env);
   try { await expireProspects(env, helpers(buildMime)); } catch (e) { console.error('tah expire', e && e.message); }
   await followUps(env, helpers(buildMime));
+  try { await weeklyRescan(env, siteKit(buildMime)); } catch (e) { console.error('tah rescan', e && e.message); }
 }
 export async function handleTah(request, env, ctx, url, buildMime) {
   const p = url.pathname.replace(/^\/api\/tah\/?/, '').split('/').filter(Boolean).map(decodeURIComponent);
@@ -851,6 +882,7 @@ export async function handleTah(request, env, ctx, url, buildMime) {
       case 'instructions': return await handleInstructions(request, env, ctx, h);
       case 'prospect': return await handleProspect(request, env, ctx, h, p.slice(1), (req) => handleUpload(req, env, ctx, buildMime));
       case 'claim': return await handleClaim(request, env, ctx, h, p[1] || '');
+      case 'scan': return await handleScan(request, env, ctx, siteKit(buildMime), p.slice(1));
     }
   } catch (e) {
     console.error('tah', e && e.stack || e);

@@ -105,6 +105,33 @@ export const MAIL_T = {
    "expired": "This link no longer works. Write to hello@tryahouse.com and we’ll take you off the list.",
    "doneT": "You’re unsubscribed",
    "done": "We won’t send you more e-mails about your preview. Messages about your houses and your account still come."
+  },
+  "scan1": {
+   "subject": "We found 1 house on {site}",
+   "head": "We found *1 house*",
+   "body": "Choose the house you want to see in 3D and on your own plot. Nothing is built until you choose.",
+   "button": "Choose a house"
+  },
+  "scan": {
+   "subject": "We found {n} houses on {site}",
+   "head": "We found *{n} houses*",
+   "body": "Choose the house you want to see in 3D and on your own plot. Nothing is built until you choose.",
+   "button": "Choose a house"
+  },
+  "scan0": {
+   "subject": "{site}: we need the drawings",
+   "head": "No drawings *found*",
+   "body": "We looked through {site} but didn’t find house drawings we can build from. Upload the drawings of one house and we’ll build it for free.",
+   "button": "Upload drawings"
+  },
+  "newsite": {
+   "subject": "New on your website: {house}",
+   "head": "New on your website: *{house}*",
+   "body": "We found {house} on {site}. Add it?",
+   "button": "Add it"
+  },
+  "web": {
+   "line": "Made from your website. Add your drawings for exact measurements."
   }
  },
  "et": {
@@ -212,6 +239,33 @@ export const MAIL_T = {
    "expired": "See link enam ei tööta. Kirjuta hello@tryahouse.com ja võtame sind nimekirjast maha.",
    "doneT": "Sa oled nimekirjast maas",
    "done": "Me ei saada sulle enam kirju eelvaate kohta. Kirjad sinu majade ja konto kohta tulevad edasi."
+  },
+  "scan1": {
+   "subject": "Leidsime {site} lehelt 1 maja",
+   "head": "Leidsime *1 maja*",
+   "body": "Vali maja, mida tahad näha 3D-s ja oma krundil. Enne sinu valikut me midagi ei ehita.",
+   "button": "Vali maja"
+  },
+  "scan": {
+   "subject": "Leidsime {site} lehelt {n} maja",
+   "head": "Leidsime *{n} maja*",
+   "body": "Vali maja, mida tahad näha 3D-s ja oma krundil. Enne sinu valikut me midagi ei ehita.",
+   "button": "Vali maja"
+  },
+  "scan0": {
+   "subject": "{site}: vajame jooniseid",
+   "head": "Jooniseid *ei leidnud*",
+   "body": "Vaatasime {site} läbi, aga ei leidnud majade jooniseid, mille järgi mudelit teha. Laadi üles ühe maja joonised ja teeme selle tasuta.",
+   "button": "Laadi joonised üles"
+  },
+  "newsite": {
+   "subject": "Uus sinu kodulehel: {house}",
+   "head": "Uus sinu kodulehel: *{house}*",
+   "body": "Leidsime {site} lehelt maja {house}. Kas lisame selle?",
+   "button": "Lisa"
+  },
+  "web": {
+   "line": "Tehtud sinu kodulehe järgi. Lisa oma joonised, siis on mõõdud täpsed."
   }
  },
  "fi": {
@@ -319,6 +373,33 @@ export const MAIL_T = {
    "expired": "Tämä linkki ei enää toimi. Kirjoita osoitteeseen hello@tryahouse.com, niin poistamme sinut listalta.",
    "doneT": "Tilaus peruttu",
    "done": "Emme lähetä sinulle enää viestejä esikatselusta. Viestit taloistasi ja tilistäsi tulevat edelleen."
+  },
+  "scan1": {
+   "subject": "Löysimme sivustoltasi {site} 1 talon",
+   "head": "Löysimme *1 talon*",
+   "body": "Valitse talo, jonka haluat nähdä 3D:nä ja omalla tontillasi. Emme tee mitään ennen kuin valitset.",
+   "button": "Valitse talo"
+  },
+  "scan": {
+   "subject": "Löysimme sivustoltasi {site} {n} taloa",
+   "head": "Löysimme *{n} taloa*",
+   "body": "Valitse talo, jonka haluat nähdä 3D:nä ja omalla tontillasi. Emme tee mitään ennen kuin valitset.",
+   "button": "Valitse talo"
+  },
+  "scan0": {
+   "subject": "{site}: tarvitsemme piirustukset",
+   "head": "Piirustuksia *ei löytynyt*",
+   "body": "Kävimme sivuston {site} läpi, mutta emme löytäneet talopiirustuksia, joista mallin voisi tehdä. Lataa yhden talon piirustukset, niin teemme sen maksutta.",
+   "button": "Lataa piirustukset"
+  },
+  "newsite": {
+   "subject": "Uutta sivustollasi: {house}",
+   "head": "Uutta sivustollasi: *{house}*",
+   "body": "Löysimme sivustoltasi {site} talon {house}. Lisätäänkö se?",
+   "button": "Lisää"
+  },
+  "web": {
+   "line": "Tehty sivustosi pohjalta. Lisää omat piirustuksesi, niin mitat ovat tarkat."
   }
  },
  "sv": {
@@ -426,6 +507,33 @@ export const MAIL_T = {
    "expired": "Den här länken fungerar inte längre. Skriv till hello@tryahouse.com så tar vi bort dig från listan.",
    "doneT": "Du är avregistrerad",
    "done": "Vi skickar inga fler mejl om din förhandsvisning. Meddelanden om dina hus och ditt konto kommer som vanligt."
+  },
+  "scan1": {
+   "subject": "Vi hittade 1 hus på {site}",
+   "head": "Vi hittade *1 hus*",
+   "body": "Välj huset du vill se i 3D och på din egen tomt. Vi gör ingenting förrän du har valt.",
+   "button": "Välj hus"
+  },
+  "scan": {
+   "subject": "Vi hittade {n} hus på {site}",
+   "head": "Vi hittade *{n} hus*",
+   "body": "Välj huset du vill se i 3D och på din egen tomt. Vi gör ingenting förrän du har valt.",
+   "button": "Välj hus"
+  },
+  "scan0": {
+   "subject": "{site}: vi behöver ritningarna",
+   "head": "Inga ritningar *hittades*",
+   "body": "Vi har gått igenom {site} men hittade inga husritningar att bygga från. Ladda upp ritningarna till ett hus så bygger vi det gratis.",
+   "button": "Ladda upp ritningar"
+  },
+  "newsite": {
+   "subject": "Nytt på din webbplats: {house}",
+   "head": "Nytt på din webbplats: *{house}*",
+   "body": "Vi hittade {house} på {site}. Ska vi lägga till det?",
+   "button": "Lägg till"
+  },
+  "web": {
+   "line": "Gjort utifrån din webbplats. Lägg till dina ritningar för exakta mått."
   }
  },
  "no": {
@@ -533,6 +641,33 @@ export const MAIL_T = {
    "expired": "Denne lenken virker ikke lenger. Skriv til hello@tryahouse.com, så fjerner vi deg fra listen.",
    "doneT": "Du er meldt av",
    "done": "Vi sender deg ikke flere e-poster om forhåndsvisningen. Meldinger om husene og kontoen din kommer fortsatt."
+  },
+  "scan1": {
+   "subject": "Vi fant 1 hus på {site}",
+   "head": "Vi fant *1 hus*",
+   "body": "Velg huset du vil se i 3D og på din egen tomt. Vi gjør ingenting før du har valgt.",
+   "button": "Velg hus"
+  },
+  "scan": {
+   "subject": "Vi fant {n} hus på {site}",
+   "head": "Vi fant *{n} hus*",
+   "body": "Velg huset du vil se i 3D og på din egen tomt. Vi gjør ingenting før du har valgt.",
+   "button": "Velg hus"
+  },
+  "scan0": {
+   "subject": "{site}: vi trenger tegningene",
+   "head": "Ingen tegninger *funnet*",
+   "body": "Vi har gått gjennom {site}, men fant ingen hustegninger å bygge fra. Last opp tegningene til ett hus, så bygger vi det gratis.",
+   "button": "Last opp tegninger"
+  },
+  "newsite": {
+   "subject": "Nytt på nettsiden din: {house}",
+   "head": "Nytt på nettsiden din: *{house}*",
+   "body": "Vi fant {house} på {site}. Skal vi legge det til?",
+   "button": "Legg til"
+  },
+  "web": {
+   "line": "Laget ut fra nettsiden din. Legg til tegningene dine for nøyaktige mål."
   }
  },
  "de": {
@@ -640,6 +775,33 @@ export const MAIL_T = {
    "expired": "Dieser Link funktioniert nicht mehr. Schreiben Sie an hello@tryahouse.com, und wir nehmen Sie von der Liste.",
    "doneT": "Sie sind abgemeldet",
    "done": "Wir schicken Ihnen keine E-Mails mehr zu Ihrer Vorschau. Nachrichten zu Ihren Häusern und Ihrem Konto erhalten Sie weiterhin."
+  },
+  "scan1": {
+   "subject": "Wir haben 1 Haus auf {site} gefunden",
+   "head": "Wir haben *1 Haus* gefunden",
+   "body": "Wählen Sie das Haus, das Sie in 3D und auf Ihrem eigenen Grundstück sehen möchten. Wir erstellen nichts, bevor Sie gewählt haben.",
+   "button": "Haus wählen"
+  },
+  "scan": {
+   "subject": "Wir haben {n} Häuser auf {site} gefunden",
+   "head": "Wir haben *{n} Häuser* gefunden",
+   "body": "Wählen Sie das Haus, das Sie in 3D und auf Ihrem eigenen Grundstück sehen möchten. Wir erstellen nichts, bevor Sie gewählt haben.",
+   "button": "Haus wählen"
+  },
+  "scan0": {
+   "subject": "{site}: wir brauchen die Pläne",
+   "head": "Keine Pläne *gefunden*",
+   "body": "Wir haben {site} durchgesehen, aber keine Hauspläne gefunden, aus denen wir ein Modell erstellen können. Laden Sie die Pläne eines Hauses hoch – wir erstellen es kostenlos.",
+   "button": "Pläne hochladen"
+  },
+  "newsite": {
+   "subject": "Neu auf Ihrer Website: {house}",
+   "head": "Neu auf Ihrer Website: *{house}*",
+   "body": "Wir haben {house} auf {site} gefunden. Hinzufügen?",
+   "button": "Hinzufügen"
+  },
+  "web": {
+   "line": "Anhand Ihrer Website erstellt. Laden Sie Ihre Pläne hoch, dann stimmen die Maße exakt."
   }
  }
 };
