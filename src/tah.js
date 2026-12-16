@@ -17,7 +17,7 @@
 import { EmailMessage } from 'cloudflare:email';
 import { handleCheckout, handleStripeHook, handleLogin, handleSession, handleAccount, handlePortal, handleDomains, handleInstructions, makeToken, readToken } from './tahpay.js';
 import { upsertContact, handleUnsub, handleOpen, hot, pixel, contacts, csv, followUps, contactTable, followList } from './tahcrm.js';
-import { handleProspect, handleClaim, adminProspects, expireProspects, makerLangs, mailLang, prospectCols } from './tahprosp.js';
+import { handleProspect, handleClaim, adminProspects, expireProspects, makerLangs, mailLang, prospectCols, hvClient, importHv } from './tahprosp.js';
 import { mail as mailT, makerHtml as makerHtmlL, langOk, t as tMail } from './tahmail.js';
 import { coOf, handleDash, adminOverview, adminRequests, adminRequestDone, adminRequestImg, optsOf, brandWith, choicesFor, saveInquiry, seenOn, embedJs } from './tahdash.js';
 export { seenOn, embedJs };
@@ -485,6 +485,7 @@ async function houseState(env, d, row, id) {
   let status = 'working', plan = null;
   if (row.status === 'published') {
     if (row.paid) status = 'live';
+    else if (row.prospect) status = 'ready';   // a house we made for them: always ready to claim, whatever the address had before
     else { plan = await coPlan(d, row.co, row.email); status = plan === 'had' ? 'ended' : 'ready'; }
   }
   else if (row.status === 'review' && res.review_kind === 'maker') status = 'fix';
@@ -621,8 +622,9 @@ async function handleModel(env, name, request) {
   const usdz = /\.usdz$/.test(name), id = name.replace(/\.(glb|usdz)$/, '');
   if (!ID_RE.test(id)) return new Response('Not found', { status: 404 });
   const d = await db(env);
-  const row = await d.prepare('SELECT status, pub, paid, okey, co, email FROM tah_jobs WHERE id=?').bind(id).first();
-  const open = row && row.status === 'published' && (row.paid || (await coPlan(d, row.co, row.email)) !== 'had');
+  await prospectCols(env);
+  const row = await d.prepare('SELECT status, pub, paid, okey, co, email, prospect FROM tah_jobs WHERE id=?').bind(id).first();
+  const open = row && row.status === 'published' && (row.paid || row.prospect || (await coPlan(d, row.co, row.email)) !== 'had');
   if (!row || !(open || tokenOk(request, env) || ownerOk(row, new URL(request.url).searchParams.get('o')))) return new Response('Not found', { status: 404 });
   const v = await env.TAHKV.get(`job/${id}/out/model.${usdz ? 'usdz' : 'glb'}`, 'arrayBuffer');
   if (!v) return new Response('Not found', { status: 404 });
@@ -710,6 +712,8 @@ async function handleAdmin(request, env, ctx, parts, buildMime) {
   if (what === 'overview') return json(await adminOverview(env, h, followList));
   if (what === 'requests') return json(await adminRequests(env, h));
   if (what === 'prospects') return json(await adminProspects(env, h));
+  if (what === 'hv-client') return hvClient(env, id || '');
+  if (what === 'import-hv' && request.method === 'POST') return importHv(env, h, await request.json().catch(() => ({})));
   if (what === 'request-img') return adminRequestImg(env, id || '');
   if (what === 'request-done' && request.method === 'POST') return json(await adminRequestDone(env, h, await request.json().catch(() => ({}))));
   // Eva opens a maker's dashboard as they see it (her Access login, not their e-mail)

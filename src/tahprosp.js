@@ -138,6 +138,9 @@ export async function handleClaim(request, env, ctx, h, id) {
     if (row.prospect) {
       const co = await h.coOf(env, h, email) || h.companyKey(email);
       await d.prepare("UPDATE tah_jobs SET prospect=NULL, claimed=?, claim_email=?, email=?, co=?, ip='claim' WHERE id=?").bind(Date.now(), email, email, co, id).run();
+      // every other house we made for the same maker goes with it (Homeview demos: several houses per maker)
+      if (row.co && row.co !== co) await d.prepare("UPDATE tah_jobs SET prospect=NULL, claimed=?, claim_email=?, email=?, co=?, ip='claim' WHERE prospect=1 AND co=? AND status<>'gone'").bind(Date.now(), email, email, co, row.co).run();
+      else await d.prepare("UPDATE tah_jobs SET prospect=NULL, claimed=?, claim_email=?, ip='claim' WHERE prospect=1 AND co=? AND status<>'gone'").bind(Date.now(), email, co).run();
       // the new company speaks the prospect's language until they choose otherwise
       const m = await h.makerOf(env, co), cur = await d.prepare('SELECT langs FROM tah_maker WHERE co=?').bind(m.co).first();
       if (!cur || !cur.langs) await d.prepare('UPDATE tah_maker SET langs=? WHERE co=?').bind(JSON.stringify([langOk(row.lang)]), m.co).run();
@@ -207,4 +210,51 @@ export async function expireProspects(env, h) {
     await d.prepare("UPDATE tah_jobs SET status='gone', updated=? WHERE id=?").bind(Date.now(), r.id).run();
   }
   return results.length;
+}
+
+// ---- Eva: Homeview demo houses → Try a House prospect houses (the Estonian makers, Eva 16.12) -----------------------------
+// The admin page reads the demo's client.js (hv-client), Eva picks the houses, and each one becomes a published prospect house
+// with the same model (and the App Clip model) — no upload, no pipeline. Claiming one moves all of that maker's prospects.
+const PAGES = 'https://homeview-24n.pages.dev';
+const HV_FOLDER = /^[a-z0-9]{10}$/;
+export async function hvClient(env, folder) {
+  if (!HV_FOLDER.test(folder || '')) return fail(400, 'folder', 'Bad folder.');
+  const r = await fetch(`${PAGES}/${folder}/client.js`, { cf: { cacheTtl: 60 } });
+  if (!r.ok) return fail(404, 'not_found', 'No such demo.');
+  return new Response(await r.text(), { headers: { 'content-type': 'text/javascript; charset=utf-8', 'cache-control': 'no-store' } });
+}
+export async function importHv(env, h, b) {
+  const d = await h.db(env); await prospectCols(env);
+  const folder = String(b.folder || ''), email = clean(b.email, 200).toLowerCase(), maker = clean(b.maker, 120);
+  if (!HV_FOLDER.test(folder)) return fail(400, 'folder', 'Bad folder.');
+  if (!EMAIL_RE.test(email)) return fail(400, 'email', 'Add the maker’s e-mail address.');
+  if (!maker) return fail(400, 'maker', 'Add the maker’s name.');
+  const lang = toLang(b.lang || 'et'), website = cleanSite(b.website || ''), co = h.companyKey(email);
+  const houses = (Array.isArray(b.houses) ? b.houses : []).slice(0, 30);
+  if (!houses.length) return fail(400, 'houses', 'Pick at least one house.');
+  const B36 = 'abcdefghijklmnopqrstuvwxyz0123456789', rnd = (n) => [...crypto.getRandomValues(new Uint8Array(n))].map(x => B36[x % 36]).join('');
+  const out = [];
+  for (const x of houses) {
+    const file = String(x.file || ''), name = clean(x.name, 120);
+    if (!/^[a-z0-9_]{3,60}$/.test(file) || !name) { out.push({ name, error: 'bad file' }); continue; }
+    const glb = await fetch(`${PAGES}/${folder}/${file}.glb`);
+    if (!glb.ok) { out.push({ name, error: `model ${glb.status}` }); continue; }
+    const id = rnd(8);
+    await env.TAHKV.put(`job/${id}/out/model.glb`, await glb.arrayBuffer());
+    const usdz = await fetch(`${PAGES}/${folder}/app/${file}.usdz`);
+    if (usdz.ok) await env.TAHKV.put(`job/${id}/out/model.usdz`, await usdz.arrayBuffer());
+    const area = parseFloat(String(x.area || '').replace(',', '.')) || null;
+    const result = { status: 'ready', source: 'homeview', folder, file, model_usdz: usdz.ok, checks: area ? { area: { model_gross: area } } : {},
+      brand: { name: maker, website: website ? 'https://' + website : undefined } };
+    await env.TAHKV.put(`job/${id}/out/result.json`, JSON.stringify(result));
+    await env.TAHKV.put(`job/${id}/in/job.json`, JSON.stringify({ maker, house: name, files: [], from_homeview: `${folder}/${file}` }));
+    const now = Date.now();
+    await d.prepare(`INSERT INTO tah_jobs (id, ts, updated, maker, house, email, note, gross, files, status, runs, ip, src, co, hk, reasons, website, okey, pub, prospect, lang)
+      VALUES (?,?,?,?,?,?,?,?,?,?,0,?,?,?,?,?,?,?,?,1,?)`)
+      .bind(id, now, now, maker, name, email, 'Homeview demo ' + folder, area, '[]', 'published', 'token', 'homeview', co, name.toLowerCase().replace(/\s+/g, ''), null, website || null, rnd(20), now, lang).run();
+    out.push({ id, name, link: `${SITE}/h/${id}`, usdz: usdz.ok });
+  }
+  const m = await h.makerOf(env, co), cur = await d.prepare('SELECT langs FROM tah_maker WHERE co=?').bind(m.co).first();
+  if (!cur || !cur.langs) await d.prepare('UPDATE tah_maker SET langs=? WHERE co=?').bind(JSON.stringify([lang]), m.co).run();
+  return json({ ok: true, houses: out });
 }
