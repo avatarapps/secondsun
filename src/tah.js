@@ -17,9 +17,9 @@
 import { EmailMessage } from 'cloudflare:email';
 import { handleCheckout, handleStripeHook, handleLogin, handleSession, handleAccount, handlePortal, handleDomains, handleInstructions, makeToken, readToken } from './tahpay.js';
 import { upsertContact, handleUnsub, handleOpen, hot, pixel, contacts, csv, followUps, contactTable, followList } from './tahcrm.js';
-import { handleProspect, handleClaim, adminProspects, expireProspects, makerLangs, mailLang, prospectCols, hvClient, importHv } from './tahprosp.js';
+import { handleProspect, handleClaim, adminProspects, expireProspects, makerLangs, mailLang, prospectCols, hvClient, importHv, markProspect } from './tahprosp.js';
 import { mail as mailT, makerHtml as makerHtmlL, langOk, t as tMail } from './tahmail.js';
-import { siteTables, uploadScan, scanDone, handleScan, weeklyRescan, LANGS_OK } from './tahsite.js';
+import { siteTables, uploadScan, scanDone, handleScan, weeklyRescan, adminSite, LANGS_OK } from './tahsite.js';
 import { coOf, handleDash, adminOverview, adminRequests, adminRequestDone, adminRequestImg, optsOf, brandWith, choicesFor, saveInquiry, seenOn, embedJs } from './tahdash.js';
 export { seenOn, embedJs };
 
@@ -778,6 +778,7 @@ async function handleAdmin(request, env, ctx, parts, buildMime) {
   if (what === 'prospects') return json(await adminProspects(env, h));
   if (what === 'hv-client') return hvClient(env, id || '');
   if (what === 'import-hv' && request.method === 'POST') return importHv(env, h, await request.json().catch(() => ({})));
+  if (/^site-/.test(what || '')) { const r = await adminSite(request, env, ctx, siteKit(buildMime), what, id, markProspect, h); if (r) return r; }
   if (what === 'request-img') return adminRequestImg(env, id || '');
   if (what === 'request-done' && request.method === 'POST') return json(await adminRequestDone(env, h, await request.json().catch(() => ({}))));
   // Eva opens a maker's dashboard as they see it (her Access login, not their e-mail)

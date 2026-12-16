@@ -4,7 +4,8 @@
 //
 // 1) /start "Or paste your website" SCANS the site, nothing is built:
 //    job.json {"scan_site": "<URL>"} (no files) → the pipeline (drawings chat) posts result.json
-//    {"status": "done"|"error", "houses": [{"key","name","url","image","area_m2","buildable": bool, "source": "pdf"|"images"|"none"}]}
+//    {"status": "done"|"error", "houses": [{"key","name","url","image","area_m2","buildable": bool, "source": "pdf"|"images"|"plan"}]}
+//    ("plan" = a plan picture only, heights estimated: the house always goes to Eva's review; extra "drawings" is ignored)
 //    The maker sees "We found N houses on your website" (/start/?scan=<id>&o=<key>, also by e-mail) and picks:
 //    free = 1 house, with a plan up to the plan. The rest stay in the list.
 // 2) A picked house: job.json {"find_from": "<URL>", "site_house": "<key>"} → the usual pipeline (result "house" = name).
@@ -44,7 +45,7 @@ function sanitize(list) {
     if (!key || keys.has(key)) continue; keys.add(key);
     const area = parseFloat(h.area_m2);
     out.push({ key, name: clean(h.name, 120) || key, url: okUrl(h.url), image: okUrl(h.image), area: area > 0 && area < 5000 ? Math.round(area) : null,
-      buildable: h.buildable === true, source: ['pdf', 'images', 'none'].includes(h.source) ? h.source : 'none' });
+      buildable: h.buildable === true, source: ['pdf', 'images', 'plan', 'none'].includes(h.source) ? h.source : 'none' });
   }
   return out;
 }
@@ -229,4 +230,44 @@ export async function weeklyRescan(env, k) {
     await startScan(env, k, { maker: last.maker, email: last.email, site: last.site, lang: last.lang, ip: 'weekly', src: null, co, kind: 'rescan' });
     n++;
   }
+}
+
+// ---- admin: Eva scans a website and makes prospects from it (no mails; the drawings chat checks the result) -----------------
+export async function adminSite(request, env, ctx, k, what, id, markProspect, h) {
+  await siteTables(env);
+  const d = await k.db(env);
+  if (what === 'site-scan' && request.method === 'POST') {
+    const b = await request.json().catch(() => ({}));
+    const site = k.cleanSite(b.site);
+    if (!site) return fail(400, 'site', 'Check the address.');
+    const lang = LANGS_OK.includes(b.lang) ? b.lang : 'en';
+    const s = await startScan(env, k, { maker: clean(b.maker, 120) || site.split('/')[0], email: '', site, lang, ip: k.TRUSTED_IP, src: 'admin', co: 'site:' + site.split('/')[0] });
+    return s.err ? fail(502, 'start', 'Could not start: ' + s.err) : json({ ok: true, id: s.id });
+  }
+  if (what === 'site-scan' && id) {
+    const row = await d.prepare('SELECT * FROM tah_scan WHERE id=?').bind(id).first();
+    if (!row) return fail(404, 'not_found', 'No such scan.');
+    const houses = JSON.parse(row.houses || '[]');
+    const dom = row.site.split('/')[0];
+    const { results } = await d.prepare("SELECT id, sk FROM tah_jobs WHERE website=? AND sk IS NOT NULL AND status NOT IN ('gone','replaced')").bind(dom).all();
+    const made = Object.fromEntries(results.map(r => [r.sk, r.id]));
+    return json({ ok: true, id: row.id, site: row.site, status: row.status, maker: row.maker, lang: row.lang, houses: houses.map(x => ({ ...x, job: made[x.key] || null })) });
+  }
+  if (what === 'site-prospect' && request.method === 'POST') {
+    const b = await request.json().catch(() => ({}));
+    const scan = await d.prepare('SELECT * FROM tah_scan WHERE id=?').bind(clean(b.scan, 12)).first();
+    const x = scan && JSON.parse(scan.houses || '[]').find(z => z.key === clean(b.key, 80));
+    if (!x) return fail(404, 'not_found', 'No such house in this scan.');
+    const jid = k.newId(), okey = k.newKey(), now = Date.now(), maker = clean(b.maker, 120) || scan.maker, lang = LANGS_OK.includes(b.lang) ? b.lang : scan.lang;
+    const job = { maker, house: x.name, files: [], website: scan.site.split('/')[0], find_from: x.url || 'https://' + scan.site, site_house: x.key };
+    if (x.area) job.gross_m2 = x.area;
+    await env.TAHKV.put(`job/${jid}/in/job.json`, JSON.stringify(job, null, 1));
+    await d.prepare('INSERT INTO tah_jobs (id, ts, updated, maker, house, email, note, gross, files, status, runs, ip, src, co, hk, reasons, website, okey, sk, fromweb) VALUES (?,?,?,?,?,?,?,?,?,?,0,?,?,?,?,?,?,?,?,1)')
+      .bind(jid, now, now, maker, x.name, clean(b.email, 200) || '', null, x.area || null, '[]', 'queued', k.TRUSTED_IP, 'admin', scan.co, k.houseKey(x.name), null, job.website, okey, x.key).run();
+    const e = await k.startJob(env, jid);
+    // the maker's address: given, or info@ their domain (it only names the company; nothing is mailed)
+    const r = await (await markProspect(env, h, jid, { maker, website: job.website, lang, email: clean(b.email, 200) || 'info@' + job.website.replace(/^www\./, '') })).json();
+    return json({ ok: !e, id: jid, link: r.link || `https://tryahouse.com/h/${jid}`, err: e || null });
+  }
+  return null;
 }

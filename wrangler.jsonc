@@ -29,6 +29,8 @@
     "HV_TEAM_ID": "57BY6HBJQN",
     // Otsingumootorid: "on" = avaleht ja õiguslehed igas keeles + sitemap indekseeritavad (Eva kinnitas 16.12). Muu jääb noindex.
     "TAH_INDEX": "on",
+    // Kodulehe skann (/start ilma joonisteta → leitud majade nimekiri). Torustik valmis 16.12 (homeview-ios 5f0e91b).
+    "TAH_SCAN": "on",
     // Cloudflare Access (rakendus „Try a House admin“: tryahouse.com/admin ja /api/tah/admin); src/tah.js kontrollib JWT-d.
     "ACCESS_TEAM": "secondsun",
     // Tootja kirjad üleslaadimisel ja avaldamisel (src/tah.js, mailMaker): "on" / muu = väljas.
