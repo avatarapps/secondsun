@@ -17,6 +17,8 @@
 import { EmailMessage } from 'cloudflare:email';
 import { handleCheckout, handleStripeHook, handleLogin, handleSession, handleAccount, handlePortal, handleDomains, handleInstructions, makeToken, readToken } from './tahpay.js';
 import { upsertContact, handleUnsub, handleOpen, hot, pixel, contacts, csv, followUps, contactTable, followList } from './tahcrm.js';
+import { handleProspect, handleClaim, adminProspects, expireProspects, makerLangs, mailLang, prospectCols } from './tahprosp.js';
+import { mail as mailT, makerHtml as makerHtmlL, langOk, t as tMail } from './tahmail.js';
 import { coOf, handleDash, adminOverview, adminRequests, adminRequestDone, adminRequestImg, optsOf, brandWith, choicesFor, saveInquiry, seenOn, embedJs } from './tahdash.js';
 export { seenOn, embedJs };
 
@@ -183,7 +185,8 @@ async function handleMaker(env, slug) {
   }
   brand = brandWith(brand, opts);
   const o = opts && opts.own ? { own: opts.own } : undefined;   // the maker's own colours: one palette for all their houses
-  return new Response(JSON.stringify({ ok: true, slug, maker, brand, houses, opts: o }), { headers: { 'content-type': 'application/json', 'cache-control': 'no-store' } });
+  const langs = await makerLangs(env, helpers(null), m.co);
+  return new Response(JSON.stringify({ ok: true, slug, maker, brand, houses, opts: o, langs }), { headers: { 'content-type': 'application/json', 'cache-control': 'no-store' } });
 }
 
 // ---- one free house per company (Eva 10.–11.12) -------------------------------------------------------------
@@ -226,40 +229,14 @@ async function mailEva(env, buildMime, subject, text) {
 const MAKER_FROM = 'hello@tryahouse.com';
 const escH = (t) => String(t).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
 const SERIF = "font-family:'Instrument Serif',Georgia,'Times New Roman',serif", SANS = "font-family:'Inter Tight',Helvetica,Arial,sans-serif";
-// Eva approved 10.12 („Tootja kirjad.html“)
-function makerHtml(title, accent, body, button) {
-  return `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"></head><body style="margin:0;padding:0;background:#EEECE6">
-<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#EEECE6;margin:0;padding:0">
- <tr><td align="center" style="padding:40px 16px">
-  <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:520px">
-   <tr><td style="${SERIF};font-size:26px;line-height:1;color:#1B1D1C;padding:0 0 28px;border-bottom:1px solid #1B1D1C">Try <i style="color:#A5532E">a</i> House</td></tr>
-   <tr><td style="padding:36px 0 0;${SERIF};font-size:34px;line-height:1.15;color:#1B1D1C">${escH(title)} is <i style="color:#A5532E">${accent}</i></td></tr>
-   <tr><td style="padding:18px 0 0;${SANS};font-size:16px;line-height:1.6;color:#44484A">${body}</td></tr>${button ? `
-   <tr><td style="padding:24px 0 0">
-     <a href="${button.href}" style="display:inline-block;background:#1B1D1C;color:#F6F5F1;${SANS};font-size:16px;font-weight:500;text-decoration:none;padding:15px 22px">${escH(button.label)}</a>
-   </td></tr>` : ''}
-   <tr><td style="padding:40px 0 0;${SANS};font-size:12px;line-height:1.5;color:#6A6E70">Try a House · <a href="https://tryahouse.com" style="color:#6A6E70">tryahouse.com</a></td></tr>
-  </table>
- </td></tr>
-</table></body></html>`;
-}
+// layout and texts: tahmail.js (Eva approved the English 10.12, „Tootja kirjad.html“); makerHtml(title, accent, …) stays for older callers
+function makerHtml(title, accent, body, button, lang = 'en') { return makerHtmlL(lang, `${title} is *${accent}*`, body, button); }
 const MAKER_MAIL = {
-  upload: (house) => ({
-    subject: `We got your drawings – ${house}`,
-    text: `${house} is in the works.\n\nIt's usually ready within minutes, at most a few hours. We'll email you the link as soon as it is.\n\nTry a House · tryahouse.com`,
-    html: makerHtml(house, 'in the works', "It's usually ready within minutes, at most a few hours. We'll email you the link as soon as it is."),
-  }),
+  upload: (lang, house) => mailT(lang, 'upload', { house }),
   // DRAFT (Eva has not approved yet): sent only with TAH_FIX_MAIL = "on"
-  fix: (house, link, fix) => ({
-    subject: `${house} is almost ready`,
-    text: `${house} is almost ready.\n\nTo finish it we need:\n${fix.map(f => '- ' + f.text).join('\n')}\n\nAdd only the missing part here:\n${link}\n\nTry a House · tryahouse.com`,
-    html: makerHtml(house, 'almost ready', `To finish it we need:<br>${fix.map(f => '· ' + escH(f.text)).join('<br>')}<br><br>Add only the missing part:`, { href: link, label: 'Add the missing part' }),
-  }),
-  ready: (house, link) => ({
-    subject: `${house} is ready`,
-    text: `${house} is ready.\n\nSee ${house} in 3D and on your own plot:\n${link}\n\nTry a House · tryahouse.com`,
-    html: makerHtml(house, 'ready', `See ${escH(house)} in 3D and on your own plot:`, { href: link, label: `See ${house}` }),
-  }),
+  fix: (lang, house, link, fix) => mailT(lang, 'fix', { house, href: link, extraText: '\n' + fix.map(f => '- ' + f.text).join('\n'),
+    extraHtml: '<br>' + fix.map(f => '· ' + escH(f.text)).join('<br>') }),
+  ready: (lang, house, link) => mailT(lang, 'ready', { house, href: link }),
 };
 const houseLink = (id) => `https://tryahouse.com/h/${id}`;   // one link for the maker and everyone they share it with
 async function mailMaker(env, kind, row, id, extra) {
@@ -268,7 +245,8 @@ async function mailMaker(env, kind, row, id, extra) {
   const sent = `job/${id}/out/mail-${kind}`;
   if (kind !== 'fix' && await env.TAHKV.get(sent)) return;
   try {
-    const m = MAKER_MAIL[kind](row.house, houseLink(id, row.okey), extra);
+    const lang = await mailLang(env, helpers(null), row.email, row.co || companyKey(row.email));
+    const m = MAKER_MAIL[kind](lang, row.house, houseLink(id, row.okey), extra);
     await env.MAKER_EMAIL.send({ from: { email: MAKER_FROM, name: 'Try a House' }, to: row.email, subject: m.subject, text: m.text, html: m.html.replace('</body>', pixel(id) + '</body>') });
     await env.TAHKV.put(sent, String(Date.now()));
   } catch (e) { console.error('tah maker mail', e && (e.code || e.message)); }
@@ -505,7 +483,7 @@ async function handleHouse(request, env, id) {
   if (!ID_RE.test(id)) return fail(404, 'not_found', 'No such house.');
   const d = await db(env);
   let row = await d.prepare('SELECT * FROM tah_jobs WHERE id=?').bind(id).first();
-  if (!row) return fail(404, 'not_found', 'No such house.');
+  if (!row || row.status === 'gone') return fail(404, 'not_found', 'No such house.');
   if (row.status === 'replaced') {   // an older version from before files were merged: the newest job of the same house
     const next = await d.prepare("SELECT id FROM tah_jobs WHERE co=? AND hk=? AND status<>'replaced' ORDER BY ts DESC LIMIT 1").bind(row.co, row.hk).first();
     if (next) return json({ ok: true, status: 'moved', id: next.id });
@@ -514,6 +492,10 @@ async function handleHouse(request, env, id) {
   const { res, status, plan } = await houseState(env, d, row, id);
   const area = (res.checks && res.checks.area && res.checks.area.model_gross) || row.gross || null;
   const out = { ok: true, id, house: row.house, maker: row.maker, status, area };
+  // languages: the maker's (buyers can switch between them); a prospect speaks the language it was made in
+  await prospectCols(env);
+  out.langs = row.prospect && row.lang ? [langOk(row.lang)] : await makerLangs(env, helpers(null), row.co || companyKey(row.email));
+  if (row.prospect) out.prospect = true;
   if (status === 'ready' || status === 'live') {
     out.model = `/api/tah/model/${id}.glb`;
     if (res.model_usdz && await clipOn(env)) out.usdz = `https://tryahouse.com/api/tah/model/${id}.usdz`;
@@ -523,7 +505,7 @@ async function handleHouse(request, env, id) {
   if (brand) out.brand = brand;
   out.opts = choicesFor(opts, row.opts);
   if (status !== 'live') {
-    out.email = row.email;
+    if (!row.prospect) out.email = row.email;   // a prospect's page does not show the address we found
     if (row.website) out.site = row.website;   // the maker's domain for the "on your website" picture
     if (status === 'ready') out.start = plan !== 'on';   // true: no plan yet → "Start 7 days free"; false: on a plan, this house is switched off
     if (status === 'fix') out.fix = Array.isArray(res.maker_fix) ? res.maker_fix : [];
@@ -583,15 +565,17 @@ async function handleInquiry(request, env, ctx, id, buildMime) {
     attachments.push({ content: btoa(bin), filename: safeName(f.name), type: IMG[ext], disposition: 'attachment' });
     kept.push({ bytes: b, type: IMG[ext] });
   }
-  const text = [`New inquiry for ${row.house} from tryahouse.com`, '', ...rows, '',
-    `Name: ${name || '—'}`, `E-mail: ${email || '—'}`, `Phone: ${phone || '—'}`, `Plot: ${line(meta.plot, 300) || '—'}`,
-    `Stage: ${line(meta.stage, 60) || '—'}`, `When: ${line(meta.timing, 60) || '—'}`, '', clean(meta.info, 4000),
-    attachments.length ? `Plot photos: ${attachments.map(a => a.filename).join(', ')}` : '', '',
-    email ? `Reply to this e-mail to write to ${email} directly.` : `Call or text ${phone} to answer.`].join('\n');
+  const L = await mailLang(env, helpers(null), row.email, row.co || companyKey(row.email));
+  const I = (k, v) => tMail(L, 'inquiry.' + k, v || {});
+  const text = [I('title', { house: row.house }), '', ...rows, '',
+    `${I('name')}: ${name || '—'}`, `${I('email')}: ${email || '—'}`, `${I('phone')}: ${phone || '—'}`, `${I('plot')}: ${line(meta.plot, 300) || '—'}`,
+    `${I('stage')}: ${line(meta.stage, 60) || '—'}`, `${I('when')}: ${line(meta.timing, 60) || '—'}`, '', clean(meta.info, 4000),
+    attachments.length ? `${I('photos')}: ${attachments.map(a => a.filename).join(', ')}` : '', '',
+    email ? I('replyMail', { email }) : I('replyPhone', { phone })].join('\n');
   if (!env.MAKER_EMAIL) return fail(503, 'not_configured', 'Sending is not set up.');
   try {
     await env.MAKER_EMAIL.send({ from: { email: MAKER_FROM, name: 'Try a House' }, to: row.email, ...(email ? { replyTo: email } : {}),
-      subject: `Inquiry: ${row.house}${name ? ' – ' + name : ''}`, text, ...(attachments.length ? { attachments } : {}) });
+      subject: I('subject', { house: row.house }) + (name ? ' – ' + name : ''), text, ...(attachments.length ? { attachments } : {}) });
   } catch (e) { console.error('tah inquiry', e && (e.code || e.message)); return fail(502, 'send', 'Could not send. Please try again.'); }
   try {
     await saveInquiry(env, row, { name, email, phone, rows: Array.isArray(meta.summary) ? meta.summary.slice(0, 20).map(r => [line(r && r[0], 60), line(r && r[1])]) : [],
@@ -710,6 +694,7 @@ async function handleAdmin(request, env, ctx, parts, buildMime) {
   const h = helpers(buildMime);
   if (what === 'overview') return json(await adminOverview(env, h, followList));
   if (what === 'requests') return json(await adminRequests(env, h));
+  if (what === 'prospects') return json(await adminProspects(env, h));
   if (what === 'request-img') return adminRequestImg(env, id || '');
   if (what === 'request-done' && request.method === 'POST') return json(await adminRequestDone(env, h, await request.json().catch(() => ({}))));
   // Eva opens a maker's dashboard as they see it (her Access login, not their e-mail)
@@ -795,10 +780,15 @@ async function handleAdmin(request, env, ctx, parts, buildMime) {
 }
 
 // ---- router ---------------------------------------------------------------------------------------
-const helpers = (buildMime) => ({ db, companyKey, coOf, makerHtml, makerOf, setDomains, houseSlug, makeToken, readToken, hot,
+const helpers = (buildMime) => ({ db, companyKey, coOf, makerHtml, makerOf, setDomains, houseSlug, makeToken, readToken, hot, upsertContact,
+  tokenOk, mailLang: (e, email, co) => mailLang(e, helpers(buildMime), email, co),
   mailEva: (e, subject, text) => mailEva(e, buildMime, subject, text) });
 // daily cron (worker.js): follow-up mails to makers in their preview (off until TAH_FOLLOWUP = "on")
-export async function tahDaily(env, buildMime) { await db(env); await followUps(env, helpers(buildMime)); }
+export async function tahDaily(env, buildMime) {
+  await db(env);
+  try { await expireProspects(env, helpers(buildMime)); } catch (e) { console.error('tah expire', e && e.message); }
+  await followUps(env, helpers(buildMime));
+}
 export async function handleTah(request, env, ctx, url, buildMime) {
   const p = url.pathname.replace(/^\/api\/tah\/?/, '').split('/').filter(Boolean).map(decodeURIComponent);
   const h = helpers(buildMime);   // for tahpay.js and tahcrm.js
@@ -840,6 +830,8 @@ export async function handleTah(request, env, ctx, url, buildMime) {
       case 'o': return await handleOpen(env, p[1] || '');
       case 'domains': return await handleDomains(request, env, h);
       case 'instructions': return await handleInstructions(request, env, ctx, h);
+      case 'prospect': return await handleProspect(request, env, ctx, h, p.slice(1), (req) => handleUpload(req, env, ctx, buildMime));
+      case 'claim': return await handleClaim(request, env, ctx, h, p[1] || '');
     }
   } catch (e) {
     console.error('tah', e && e.stack || e);

@@ -16,6 +16,7 @@
 // Who belongs to a company (Eva 11.12): an address on the company's own domain gets in by itself; anyone else
 // (Gmail too) only when someone in the team adds them. If the first house came from a Gmail address, that address
 // is the company and everyone else is added. Table tah_team keeps who joined how, and who was removed.
+import { mail } from './tahmail.js';
 import { PLANS, snippet, iframeSnippet } from './tahpay.js';
 
 const SITE = 'https://tryahouse.com';
@@ -295,10 +296,9 @@ export async function handleDash(request, env, ctx, h, who, parts) {
     if (env.MAKER_EMAIL) {
       const link = `${SITE}/account/#t=${await h.makeToken(env, 'l', e, 7 * DAY)}`;
       const from = who.admin ? 'Try a House' : email;
+      const m = mail(await h.mailLang(env, email, co), 'team', { from: from.replace(/[<>&"]/g, ''), href: link });
       ctx.waitUntil(env.MAKER_EMAIL.send({ from: { email: 'hello@tryahouse.com', name: 'Try a House' }, to: e, ...(who.admin ? {} : { replyTo: email }),
-        subject: 'You’re on the team at Try a House',
-        text: `${from} added you to their houses on Try a House.\n\nSign in:\n${link}\n\nThe link works for 7 days. After that, ask for a new one at ${SITE}/account/ — no password.\n\nTry a House · tryahouse.com`,
-        html: h.makerHtml('Your team', 'waiting', `${from.replace(/[<>&"]/g, '')} added you to their houses on Try a House. The link works for 7 days. After that, ask for a new one at tryahouse.com/account — no password.`, { href: link, label: 'Sign in' }),
+        subject: m.subject, text: m.text, html: m.html,
       }).catch(err => console.error('tah team mail', err && (err.code || err.message))));
     }
     return json({ ok: true });

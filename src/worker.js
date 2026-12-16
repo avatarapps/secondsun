@@ -287,8 +287,18 @@ async function handleFollowups(request, env) {
   return json({ ok: true, questions, known });
 }
 
+// The static site (repo avatarapps/homeview) is on Cloudflare Pages since 16.12 (free plan; GitHub Pages' terms do not
+// allow a commercial SaaS). Every push to main deploys in about a minute. GitHub Pages stays as the fallback.
+const PAGES = 'https://homeview-24n.pages.dev';
+const GH = 'https://avatarapps.github.io/homeview';
+async function fromPages(path) {
+  const o = { cf: { cacheTtl: 300, cacheEverything: true } };
+  try { const r = await fetch(PAGES + path, o); if (r.status < 500) return r; } catch {}
+  return fetch(GH + path, o);
+}
+
 // ---- homeview.secondsun.ee: house AR configurator + iOS App Clip links ----
-// Pages are served from GitHub Pages (avatarapps/homeview); this domain only adds
+// Pages are served from Cloudflare Pages (avatarapps/homeview); this domain only adds
 // the Apple association file and a clean address.
 async function handleHomeviewSite(request, env, url, ctx) {
   if (url.searchParams.get('eva') === '1') return evaCookie(url);          // Eva's own devices: left out of the open log
@@ -336,8 +346,7 @@ ${usdz ? `<a class="q" rel="ar" href="${h(usdz)}"><img alt="Ava AR-vaade" src="d
   const isFile = seg.includes('.');
   if (!isFile && seg && url.pathname === '/' + seg) return Response.redirect(new URL('/' + seg + '/', url).toString(), 301);
   const path = (DEMO.includes(seg) || isFile) ? '/demo' + url.pathname : url.pathname;
-  const upstream = await fetch('https://avatarapps.github.io/homeview' + path + url.search,
-                               { cf: { cacheTtl: 300, cacheEverything: true } });
+  const upstream = await fromPages(path + url.search);
   const out = new Response(upstream.body, upstream);
   out.headers.set('x-robots-tag', 'noindex, nofollow');
   // Cloudflare's browser cache default (4 h) kept phones on an old engine after updates: code and pages
@@ -348,7 +357,7 @@ ${usdz ? `<a class="q" rel="ar" href="${h(usdz)}"><img alt="Ava AR-vaade" src="d
 }
 
 // ---- tryahouse.com: Try a House homepage ----
-// Served from GitHub Pages (avatarapps/homeview, folder /tryahouse/); one public origin: https://tryahouse.com
+// Served from Cloudflare Pages (avatarapps/homeview, folder /tryahouse/); one public origin: https://tryahouse.com
 async function handleTryAHouse(request, env, ctx, url) {
   if (url.hostname !== 'tryahouse.com' || url.protocol === 'http:') {
     url.hostname = 'tryahouse.com'; url.protocol = 'https:';
@@ -380,8 +389,7 @@ async function handleTryAHouse(request, env, ctx, url) {
   const mkFile = url.pathname.match(/^\/m\/[a-z0-9]{6,12}\/(client\.js)$/);   // the configurator loads ./client.js next to the page
   const path = /^\/h\/[a-z0-9]{8,12}\/?$/.test(url.pathname) || mk ? '/h/' : mkFile ? '/h/' + mkFile[1] : url.pathname;
   const isFile = (path.split('/').pop() || '').includes('.');
-  const upstream = await fetch('https://avatarapps.github.io/homeview/tryahouse' + path + (path === url.pathname ? url.search : ''),
-                               { cf: { cacheTtl: 300, cacheEverything: true } });
+  const upstream = await fromPages('/tryahouse' + path + (path === url.pathname ? url.search : ''));
   const out = new Response(upstream.body, upstream);
   out.headers.set('x-robots-tag', 'noindex, nofollow');   // test phase: keep out of search engines
   const code = !isFile || /\.(html|js|css|json)$/i.test(url.pathname);

@@ -10,6 +10,7 @@
 // Account = e-mail address (same e-mail = same account). Houses = the company's jobs (e-mail domain, or the
 // exact address on a free-mail domain). Sign-in: a link by e-mail (1 h), exchanged for a 30-day session.
 
+import { mail, t as tm, LANGS } from './tahmail.js';
 const API = 'https://api.stripe.com/v1/';
 const SITE = 'https://tryahouse.com';
 export const PLANS = {
@@ -267,11 +268,9 @@ export async function handleLogin(request, env, ctx, h) {
   const known = co && await d.prepare('SELECT 1 FROM tah_jobs WHERE lower(email)=? OR co=? UNION SELECT 1 FROM tah_acct WHERE email=? LIMIT 1').bind(email, co, email).first();
   if (known && env.MAKER_EMAIL) {
     const link = `${SITE}/account/#t=${await makeToken(env, 'l', email, 3600e3)}`;
-    ctx.waitUntil(env.MAKER_EMAIL.send({ from: { email: 'hello@tryahouse.com', name: 'Try a House' }, to: email,
-      subject: 'Your Try a House sign-in link',
-      text: `Sign in to Try a House:\n${link}\n\nThe link works for one hour. If you didn't ask for it, ignore this e-mail.\n\nTry a House · tryahouse.com`,
-      html: h.makerHtml('Your link', 'here', 'Sign in to Try a House. The link works for one hour. If you didn’t ask for it, ignore this e-mail.', { href: link, label: 'Sign in' }),
-    }).catch(e => console.error('tah login mail', e && (e.code || e.message))));
+    const m = mail(b.lang && LANGS.includes(b.lang) ? b.lang : await h.mailLang(env, email, co), 'login', { href: link });
+    ctx.waitUntil(env.MAKER_EMAIL.send({ from: { email: 'hello@tryahouse.com', name: 'Try a House' }, to: email, subject: m.subject, text: m.text, html: m.html })
+      .catch(e => console.error('tah login mail', e && (e.code || e.message))));
   }
   return json({ ok: true });
 }
@@ -304,12 +303,7 @@ export const snippet = (slug) => `<script src="${SITE}/e/${slug}.js" async></scr
 export const iframeSnippet = (slug) =>
   `<iframe src="${SITE}/m/${slug}/" title="Our houses in 3D" style="width:100%;height:85vh;min-height:560px;border:0" allow="xr-spatial-tracking; fullscreen; clipboard-write" loading="lazy"></iframe>\n` +
   `<p style="margin:6px 0 0;font:12px/1.4 sans-serif;text-align:right"><a href="${SITE}/?ref=${slug}" target="_blank" rel="noopener">Made with Try a House</a></p>`;
-const GUIDES = [
-  ['WordPress', 'Edit the page, add a “Custom HTML” block, paste the code, then Update.'],
-  ['Wix', 'Add → Embed Code → Embed HTML, paste the code, stretch it to full width and about 800 px high, then Publish.'],
-  ['Squarespace', 'Edit the page, add a Code block, paste the code, then Save. If your plan has no Code block, use the link instead.'],
-  ['Webflow', 'Add a Code Embed element, paste the code, Save & Close, then Publish.'],
-];
+// the how-to steps per website builder: tahmailtext.js (instr.guides)
 // POST /api/tah/domains {domains: [...]} (session) → where the configurator may be embedded
 export async function handleDomains(request, env, h) {
   const email = await sessionEmail(request, env);
@@ -333,13 +327,12 @@ export async function handleInstructions(request, env, ctx, h) {
   const co = await h.coOf(env, h, email); if (!co) return fail(401, 'signin', 'Please sign in.');
   const m = await h.makerOf(env, co), code = snippet(m.slug), page = `${SITE}/m/${m.slug}/`;
   const esc = (t) => String(t).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
-  const text = [`${email} asked us to send you how to put their houses on their website.`, '',
-    'Paste once. Every new house and every change appears on its own.', '', 'The code:', '', code, '',
-    `Or link a button to: ${page}`, '', ...GUIDES.map(([k, v]) => `${k}: ${v}`), '', 'Questions? Reply to this e-mail.', '', 'Try a House · tryahouse.com'].join('\n');
-  const html = h.makerHtml('Your website', 'next', `${esc(email)} asked us to send you how to put their houses on their website. Paste once. Every new house and every change appears on its own.<br><br>
-<b>The code</b><br><code style="display:block;white-space:pre-wrap;word-break:break-all;background:#F6F4EF;border:1px solid #C9C5BA;padding:12px;font-size:12px;color:#1B1D1C">${esc(code)}</code><br>
-Or link a button to:<br><a href="${page}" style="color:#A5532E">${page}</a><br><br>${GUIDES.map(([k, v]) => `<b>${k}</b> · ${esc(v)}`).join('<br>')}<br><br>Questions? Reply to this e-mail.`);
-  await env.MAKER_EMAIL.send({ from: { email: 'hello@tryahouse.com', name: 'Try a House' }, to, replyTo: email, subject: 'How to put the houses on the website', text, html });
+  const L = b.lang && LANGS.includes(b.lang) ? b.lang : await h.mailLang(env, email, co), T = (k) => tm(L, 'instr.' + k), GUIDES = tm(L, 'instr.guides');
+  const mm = mail(L, 'instr', { from: email,
+    extraText: `\n\n${T('code')}:\n\n${code}\n\n${T('orLink')} ${page}\n\n${GUIDES.map(([k, v]) => `${k}: ${v}`).join('\n')}\n\n${T('questions')}`,
+    extraHtml: `<br><br><b>${esc(T('code'))}</b><br><code style="display:block;white-space:pre-wrap;word-break:break-all;background:#F6F4EF;border:1px solid #C9C5BA;padding:12px;font-size:12px;color:#1B1D1C">${esc(code)}</code><br>
+${esc(T('orLink'))}<br><a href="${page}" style="color:#A5532E">${page}</a><br><br>${GUIDES.map(([k, v]) => `<b>${k}</b> · ${esc(v)}`).join('<br>')}<br><br>${esc(T('questions'))}` });
+  await env.MAKER_EMAIL.send({ from: { email: 'hello@tryahouse.com', name: 'Try a House' }, to, replyTo: email, subject: mm.subject, text: mm.text, html: mm.html });
   return json({ ok: true });
 }
 // POST /api/tah/portal (Bearer session) → {url} of the Stripe Billing Portal

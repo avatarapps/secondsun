@@ -7,6 +7,7 @@
 //   Never after unsubscribe, payment or a reply. "House ready" is not a follow-up and always goes.
 //   OFF until Eva has approved the texts: TAH_FOLLOWUP = "on". The texts below are DRAFTS.
 
+import { mail, t, langOk } from './tahmail.js';
 const SITE = 'https://tryahouse.com';
 const DAY = 864e5;
 const json = (obj, status = 200) => new Response(JSON.stringify(obj), { status, headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' } });
@@ -32,11 +33,12 @@ export async function handleUnsub(request, env, h) {
   const email = await h.readToken(env, 'u', t);
   const page = (title, text) => new Response(`<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex"><title>${title} – Try a House</title><link rel="stylesheet" href="/legal.css"><link href="https://fonts.googleapis.com/css2?family=Instrument+Serif&family=Inter+Tight:wght@400;500&display=swap" rel="stylesheet"></head><body><header><div class="bar"><a class="logo" href="/">Try <em>a</em> House<span>1:1</span></a></div></header><main><h1>${title}</h1><p>${text}</p></main></body></html>`,
     { headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store', 'x-robots-tag': 'noindex' } });
-  if (!email) return request.method === 'POST' ? json({ ok: false }, 400) : page('Link expired', 'This link no longer works. Write to hello@tryahouse.com and we’ll take you off the list.');
+  const L = langOk(new URL(request.url).searchParams.get('l') || 'en');
+  if (!email) return request.method === 'POST' ? json({ ok: false }, 400) : page(t(L, 'unsub.expiredT'), t(L, 'unsub.expired'));
   await contactTable(env);
   await env.HVLOG.prepare('INSERT INTO tah_contact (email, ts, unsub, mails) VALUES (?,?,?,0) ON CONFLICT(email) DO UPDATE SET unsub=COALESCE(tah_contact.unsub, excluded.unsub)')
     .bind(email, Date.now(), Date.now()).run();
-  return request.method === 'POST' ? json({ ok: true }) : page('You’re unsubscribed', 'We won’t send you more e-mails about your preview. Messages about your houses and your account still come.');
+  return request.method === 'POST' ? json({ ok: true }) : page(t(L, 'unsub.doneT'), t(L, 'unsub.done'));
 }
 
 // ---- mail-open pixel ---------------------------------------------------------------------------------------------------
@@ -92,16 +94,8 @@ export function csv(rows) {
 }
 
 // ---- follow-ups (DRAFT texts; off until TAH_FOLLOWUP = "on") -----------------------------------------------------------
-const FOLLOW = {
-  d1: { day: 1, onlyIfNoAR: true, subject: (h) => `${h} on your own plot`, accent: 'on your plot',
-    body: (h) => `Open ${h} on your phone and stand it on a real plot, at real size. That’s what your buyers will do.` },
-  d3: { day: 3, subject: (h) => `${h}: your buyers’ choices`, accent: 'yours to set',
-    body: (h) => `Every cladding, colour and roof on ${h} is yours to choose. Add what you sell, hide what you don’t.` },
-  d6: { day: 6, subject: (h) => `${h}: the preview ends tomorrow`, accent: 'ending tomorrow',
-    body: (h) => `Put ${h} on your website and keep the link working. €149 a month, up to 5 houses.` },
-  d9: { day: 9, subject: (h) => `${h}: the preview has ended`, accent: 'paused',
-    body: (h) => `The link to ${h} is paused. Go live and it works again, on your own website too.` },
-};
+// texts: tahmailtext.js d1…d9 (DRAFTS)
+const FOLLOW = { d1: { day: 1, onlyIfNoAR: true }, d3: { day: 3 }, d6: { day: 6 }, d9: { day: 9 } };
 export async function followUps(env, h) {
   if (env.TAH_FOLLOWUP !== 'on' || !env.MAKER_EMAIL) return;
   await contactTable(env);
@@ -118,14 +112,14 @@ export async function followUps(env, h) {
       const key = `job/${j.id}/out/mail-${kind}`;
       if (await env.TAHKV.get(key)) continue;
       if (f.onlyIfNoAR) { const ar = await d.prepare("SELECT 1 FROM tah_ev WHERE s='h-ar' AND d=? LIMIT 1").bind(j.id).first(); if (ar) { await env.TAHKV.put(key, 'skip'); continue; } }
-      const unsub = `${SITE}/api/tah/unsub?t=${await h.makeToken(env, 'u', String(j.email).toLowerCase(), 365 * DAY)}`;
+      const unsub = `${SITE}/api/tah/unsub?l=${await h.mailLang(env, j.email, j.co)}&t=${await h.makeToken(env, 'u', String(j.email).toLowerCase(), 365 * DAY)}`;
       const link = `${SITE}/h/${j.id}`, go = `${SITE}/go/?h=${j.id}`;
-      const btn = kind === 'd6' || kind === 'd9' ? { href: go, label: 'Go live' } : { href: link, label: `See ${j.house}` };
-      const html = h.makerHtml(j.house, f.accent, f.body(j.house), btn).replace('</table></body>',
-        `</table><p style="text-align:center;font:12px Helvetica,Arial,sans-serif;color:#6A6E70;margin:0 0 24px"><a href="${unsub}" style="color:#6A6E70">Unsubscribe</a></p>${pixel(j.id)}</body>`);
+      const L = await h.mailLang(env, j.email, j.co);
+      const m = mail(L, kind, { house: j.house, href: kind === 'd6' || kind === 'd9' ? go : link,
+        footHtml: ` · <a href="${unsub}" style="color:#6A6E70">${t(L, 'unsub.link')}</a>`, extraText: '' });
       try {
-        await env.MAKER_EMAIL.send({ from: { email: 'hello@tryahouse.com', name: 'Try a House' }, to: j.email, subject: f.subject(j.house),
-          text: `${f.body(j.house)}\n\n${btn.label}: ${btn.href}\n\nTry a House · tryahouse.com\nUnsubscribe: ${unsub}`, html,
+        await env.MAKER_EMAIL.send({ from: { email: 'hello@tryahouse.com', name: 'Try a House' }, to: j.email, subject: m.subject,
+          text: `${m.text}\n${t(L, 'unsub.link')}: ${unsub}`, html: m.html.replace('</body>', pixel(j.id) + '</body>'),
           headers: { 'List-Unsubscribe': `<${unsub}>`, 'List-Unsubscribe-Post': 'List-Unsubscribe=One-Click' } });
         await env.TAHKV.put(key, String(now));
         await d.prepare('UPDATE tah_contact SET mails=COALESCE(mails,0)+1, last_mail=? WHERE email=?').bind(now, String(j.email).toLowerCase()).run();
