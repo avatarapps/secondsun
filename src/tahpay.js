@@ -202,6 +202,7 @@ export async function handleCheckout(request, env, h) {
     subscription_data: { metadata: { email: email.toLowerCase(), co, houses: n },
       ...(trial ? { trial_period_days: 7, trial_settings: { end_behavior: { missing_payment_method: 'cancel' } } } : {}) },
     payment_method_collection: 'always',
+    locale: { et: 'et', fi: 'fi', sv: 'sv', no: 'nb', de: 'de', en: 'en' }[b.lang] || 'auto',   // Checkout in the page's language
     ...(customer ? { customer, customer_update: { name: 'auto', address: 'auto' } } : { customer_email: email }),
     ...(env.TAH_STRIPE_TAX === 'on' ? { automatic_tax: { enabled: true } } : {}),
   };

@@ -16,7 +16,8 @@
 // Who belongs to a company (Eva 11.12): an address on the company's own domain gets in by itself; anyone else
 // (Gmail too) only when someone in the team adds them. If the first house came from a Gmail address, that address
 // is the company and everyone else is added. Table tah_team keeps who joined how, and who was removed.
-import { mail } from './tahmail.js';
+import { mail, LANGS } from './tahmail.js';
+import { makerLangs, setMakerLangs, prospectCols } from './tahprosp.js';
 import { PLANS, snippet, iframeSnippet } from './tahpay.js';
 
 const SITE = 'https://tryahouse.com';
@@ -234,7 +235,27 @@ export async function handleDash(request, env, ctx, h, who, parts) {
   const body = async () => { try { return await request.json(); } catch { return {}; } };
   const own = async (id) => ID_RE.test(id || '') && await d.prepare('SELECT id, co, house, status, paid FROM tah_jobs WHERE id=? AND co=?').bind(id, co).first();
 
-  if (what === 'home') return json(await home(env, h, co, email));
+  if (what === 'home') {
+    const out = await home(env, h, co, email);
+    // languages: the buyers' (the company's, first = default) and this person's own for the dashboard and mails
+    try {
+      out.langs = await makerLangs(env, h, co);
+      const t = await d.prepare('SELECT lang FROM tah_team WHERE email=?').bind(String(email).toLowerCase()).first();
+      out.mylang = (t && t.lang) || null;
+    } catch (e) { console.error('tah dash langs', e && e.message); }
+    return json(out);
+  }
+  if (what === 'langs' && request.method === 'POST') {   // which languages buyers get (several possible, the first is the default)
+    const x = await body(), list = await setMakerLangs(env, h, co, x.langs);
+    return list ? json({ ok: true, langs: list }) : fail(400, 'langs', 'Choose at least one language.');
+  }
+  if (what === 'mylang' && request.method === 'POST') {   // this person's dashboard and mail language
+    const x = await body(), l = LANGS.includes(x.lang) ? x.lang : null;
+    if (!l) return fail(400, 'lang', 'Unknown language.');
+    await prospectCols(env);
+    if (!who.admin) await d.prepare('UPDATE tah_team SET lang=? WHERE email=?').bind(l, String(email).toLowerCase()).run();
+    return json({ ok: true, lang: l });
+  }
   if (what === 'photo') {
     const r = await d.prepare('SELECT id FROM tah_inq WHERE id=? AND co=?').bind(a || '', co).first();
     if (!r) return fail(404, 'not_found', 'No such photo.');
