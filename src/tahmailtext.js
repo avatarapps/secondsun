@@ -614,7 +614,7 @@ export const MAIL_T = {
    "photos": "Bilder av tomten",
    "replyMail": "Svar på denne e-posten for å skrive direkte til {email}.",
    "replyPhone": "Ring eller send SMS til {phone} for å svare.",
-   "demo": "Demo: slik kommer forespørslene fra kjøperne dine fram til deg."
+   "demo": "Demo: slik får du forespørslene fra kjøperne dine."
   },
   "d1": {
    "subject": "{house} på din egen tomt",
