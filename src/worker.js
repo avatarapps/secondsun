@@ -414,8 +414,13 @@ async function handleTryAHouse(request, env, ctx, url) {
   out.headers.set('strict-transport-security', 'max-age=31536000');
   // iframes: only the maker's page, and only on the maker's own domains (previews and everything else: this site only)
   if (!isFile) out.headers.set('content-security-policy', 'frame-ancestors ' + (mk ? await frameAncestors(env, mk[1]) : "'self'"));
+  // Cloudflare Web Analytics (no cookies; Eva 16.12): every page but the admin. The token is public by design.
+  if (!isFile && !url.pathname.startsWith('/admin') && (out.headers.get('content-type') || '').includes('text/html')) {
+    return new HTMLRewriter().on('head', { element(e) { e.append(CF_BEACON, { html: true }); } }).transform(out);
+  }
   return out;
 }
+const CF_BEACON = `<script defer src="https://static.cloudflareinsights.com/beacon.min.js" data-cf-beacon='{"token": "9c20def221554924b320c81734ecd959"}'></script>`;
 
 export default {
   async scheduled(event, env, ctx) {
