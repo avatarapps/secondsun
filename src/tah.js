@@ -790,7 +790,7 @@ async function handleDone(request, env, ctx, id, buildMime) {
   const g = guard(request, env); if (g) return g;
   if (!ID_RE.test(id)) return fail(404, 'not_found', 'No such job.');
   const d = await db(env);
-  const row = await d.prepare('SELECT maker, house, email, ip, okey, co, fromweb FROM tah_jobs WHERE id=?').bind(id).first();
+  const row = await d.prepare('SELECT * FROM tah_jobs WHERE id=?').bind(id).first();
   if (!row) {   // a website scan (tahsite.js)
     const form = await request.formData();
     const t = typeof form.get('result') === 'string' ? form.get('result') : await (form.get('result') || new Blob(['{}'])).text();
@@ -833,7 +833,25 @@ async function handleDone(request, env, ctx, id, buildMime) {
       (fixFor ? 'Tootjalt on puudu:\n- ' + fixFor.map(f => f.text).join('\n- ') + '\n\n' : '') + 'Põhjused:\n- ' + (reasons.join('\n- ') || 'tundmatu')) + '\n\nJärjekord: https://tryahouse.com/admin/#' + id));
   if (status === 'published') ctx.waitUntil(mailMaker(env, 'ready', row, id, { web: row.fromweb === 1 }));
   if (fixFor) ctx.waitUntil(mailMaker(env, 'fix', row, id, fixFor));
+  if (row.prospect === 1) ctx.waitUntil(prospectDigest(env, buildMime).catch(e => console.error('tah digest', e && e.message)));
   return json({ ok: true, status });
+}
+
+// Prospects (Eva's own batches) send no mail each; once the last of a batch is done, Eva gets one list (Eva 17.12)
+async function prospectDigest(env, buildMime) {
+  const d = await db(env), since = Date.now() - 2 * 86400000;
+  const busy = await d.prepare("SELECT COUNT(*) n FROM tah_jobs WHERE prospect=1 AND ts>? AND status IN ('queued','working')").bind(since).first();
+  if (busy && busy.n) return;
+  const { results } = await d.prepare("SELECT id, maker, house, status, reasons, lang FROM tah_jobs WHERE prospect=1 AND ts>? AND status IN ('published','review','failed') ORDER BY ts").bind(since).all();
+  const fresh = [];
+  for (const r of results) if (!(await env.TAHKV.get('dig/' + r.id))) fresh.push(r);
+  if (!fresh.length) return;
+  await Promise.all(fresh.map(r => env.TAHKV.put('dig/' + r.id, '1', { expirationTtl: 30 * 86400 })));
+  const ok = fresh.filter(r => r.status === 'published'), bad = fresh.filter(r => r.status !== 'published');
+  const why = (r) => { try { return JSON.parse(r.reasons || '[]').slice(0, 3).join('; '); } catch { return ''; } };
+  await mailEva(env, buildMime, `Try a House: prospektid valmis – ${ok.length} korras, ${bad.length} ei läbinud kontrolli`,
+    (ok.length ? 'Korras (vaata pilt üle enne saatmist):\n' + ok.map(r => `- ${r.maker}, ${r.house}: https://tryahouse.com/h/${r.id}?x=1`).join('\n') + '\n\n' : '') +
+    (bad.length ? 'Ei läbinud kontrolli (uuesti ei ehitata):\n' + bad.map(r => `- ${r.maker}, ${r.house}: ${why(r) || r.status}\n  https://tryahouse.com/admin/#${r.id}`).join('\n') + '\n' : ''));
 }
 
 // ---- funnel events (visitors; no cookies: a random id per browser tab) ---------------------------------
