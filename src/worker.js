@@ -400,7 +400,8 @@ async function handleTryAHouse(request, env, ctx, url) {
   if (mk && request.headers.get('referer')) ctx.waitUntil(seenOn(env, mk[1], request.headers.get('referer')).catch(() => {}));
   if (mk && !url.pathname.endsWith('/')) return Response.redirect(`https://tryahouse.com/m/${mk[1]}/` + url.search, 301);
   const mkFile = url.pathname.match(/^\/m\/[a-z0-9]{6,12}\/(client\.js)$/);   // the configurator loads ./client.js next to the page
-  const path = /^\/h\/[a-z0-9]{8,12}\/?$/.test(url.pathname) || mk ? '/h/' : mkFile ? '/h/' + mkFile[1] : url.pathname;
+  // tryahouse.com/p/<id>: an offer a maker sent (tryahouse/p/index.html)
+  const path = /^\/h\/[a-z0-9]{8,12}\/?$/.test(url.pathname) || mk ? '/h/' : /^\/p\/[a-z0-9]{12}\/?$/.test(url.pathname) ? '/p/' : mkFile ? '/h/' + mkFile[1] : url.pathname;
   const isFile = (path.split('/').pop() || '').includes('.');
   const upstream = await fromPages('/tryahouse' + path + (path === url.pathname ? url.search : ''));
   const out = new Response(upstream.body, upstream);

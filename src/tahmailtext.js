@@ -133,6 +133,30 @@ export const MAIL_T = {
   },
   "web": {
    "line": "Made from your website. Add your drawings for exact measurements."
+  },
+  "copy": {
+   "subject": "Your inquiry to {maker}: {house}",
+   "head": "Your *{house}*",
+   "body": "{maker} has your inquiry and will get back to you. This is what you chose:",
+   "button": "Open your house"
+  },
+  "offer": {
+   "subject": "{maker}: your offer for {house}",
+   "head": "Your offer for *{house}*",
+   "body": "{maker} has put together an offer for you: the house in 3D, on your own plot and with the price.",
+   "button": "See your offer"
+  },
+  "offerSeen": {
+   "subject": "{buyer} opened your offer: {house}",
+   "head": "Your offer was *opened*",
+   "body": "{buyer} just opened your offer for {house}. A good moment to call.",
+   "button": "Open offers"
+  },
+  "offerYes": {
+   "subject": "{buyer} accepted your offer: {house}",
+   "head": "Offer *accepted*",
+   "body": "{buyer} accepted your offer for {house} ({total}). Get in touch to agree the next steps.",
+   "button": "Open offers"
   }
  },
  "et": {
@@ -268,6 +292,30 @@ export const MAIL_T = {
   },
   "web": {
    "line": "Tehtud sinu kodulehe järgi. Lisa oma joonised, siis on mõõdud täpsed."
+  },
+  "copy": {
+   "subject": "Sinu päring: {house} – {maker}",
+   "head": "Sinu *{house}*",
+   "body": "{maker} sai sinu päringu kätte ja võtab sinuga ühendust. Sinu valikud:",
+   "button": "Ava oma maja"
+  },
+  "offer": {
+   "subject": "{maker}: pakkumine – {house}",
+   "head": "Sinu pakkumine: *{house}*",
+   "body": "{maker} koostas sulle pakkumise: maja 3D-s, sinu krundil ja koos hinnaga.",
+   "button": "Vaata pakkumist"
+  },
+  "offerSeen": {
+   "subject": "{buyer} avas pakkumise: {house}",
+   "head": "Pakkumine *avati*",
+   "body": "{buyer} avas just sinu pakkumise ({house}). Hea hetk helistada.",
+   "button": "Ava pakkumised"
+  },
+  "offerYes": {
+   "subject": "{buyer} võttis pakkumise vastu: {house}",
+   "head": "Pakkumine *vastu võetud*",
+   "body": "{buyer} võttis vastu sinu pakkumise ({house}, {total}). Võta ühendust ja leppige kokku järgmised sammud.",
+   "button": "Ava pakkumised"
   }
  },
  "fi": {
@@ -403,6 +451,30 @@ export const MAIL_T = {
   },
   "web": {
    "line": "Tehty sivustosi pohjalta. Lisää omat piirustuksesi, niin mitoista tulee tarkat."
+  },
+  "copy": {
+   "subject": "Tarjouspyyntösi: {house} – {maker}",
+   "head": "Sinun *{house}*",
+   "body": "{maker} on saanut tarjouspyyntösi ja on sinuun yhteydessä. Valintasi:",
+   "button": "Avaa talosi"
+  },
+  "offer": {
+   "subject": "{maker}: tarjouksesi – {house}",
+   "head": "Tarjouksesi: *{house}*",
+   "body": "{maker} on tehnyt sinulle tarjouksen: talo 3D:nä, omalla tontillasi ja hinnan kera.",
+   "button": "Katso tarjous"
+  },
+  "offerSeen": {
+   "subject": "{buyer} avasi tarjouksesi: {house}",
+   "head": "Tarjous *avattiin*",
+   "body": "{buyer} avasi juuri tarjouksesi ({house}). Hyvä hetki soittaa.",
+   "button": "Avaa tarjoukset"
+  },
+  "offerYes": {
+   "subject": "{buyer} hyväksyi tarjouksesi: {house}",
+   "head": "Tarjous *hyväksytty*",
+   "body": "{buyer} hyväksyi tarjouksesi ({house}, {total}). Ota yhteyttä ja sopikaa seuraavista vaiheista.",
+   "button": "Avaa tarjoukset"
   }
  },
  "sv": {
@@ -538,6 +610,30 @@ export const MAIL_T = {
   },
   "web": {
    "line": "Gjort utifrån din webbplats. Lägg till dina ritningar för exakta mått."
+  },
+  "copy": {
+   "subject": "Din förfrågan: {house} – {maker}",
+   "head": "Ditt *{house}*",
+   "body": "{maker} har fått din förfrågan och hör av sig. Det här valde du:",
+   "button": "Öppna ditt hus"
+  },
+  "offer": {
+   "subject": "{maker}: din offert – {house}",
+   "head": "Din offert: *{house}*",
+   "body": "{maker} har tagit fram en offert till dig: huset i 3D, på din egen tomt och med pris.",
+   "button": "Se offerten"
+  },
+  "offerSeen": {
+   "subject": "{buyer} öppnade din offert: {house}",
+   "head": "Offerten har *öppnats*",
+   "body": "{buyer} öppnade nyss din offert ({house}). Ett bra läge att ringa.",
+   "button": "Öppna offerter"
+  },
+  "offerYes": {
+   "subject": "{buyer} accepterade din offert: {house}",
+   "head": "Offerten är *accepterad*",
+   "body": "{buyer} accepterade din offert ({house}, {total}). Hör av dig så kommer ni överens om nästa steg.",
+   "button": "Öppna offerter"
   }
  },
  "no": {
@@ -673,6 +769,30 @@ export const MAIL_T = {
   },
   "web": {
    "line": "Laget ut fra nettsiden din. Legg til tegningene dine for nøyaktige mål."
+  },
+  "copy": {
+   "subject": "Forespørselen din: {house} – {maker}",
+   "head": "Ditt *{house}*",
+   "body": "{maker} har fått forespørselen din og tar kontakt. Dette valgte du:",
+   "button": "Åpne huset ditt"
+  },
+  "offer": {
+   "subject": "{maker}: tilbudet ditt – {house}",
+   "head": "Tilbudet ditt: *{house}*",
+   "body": "{maker} har laget et tilbud til deg: huset i 3D, på din egen tomt og med pris.",
+   "button": "Se tilbudet"
+  },
+  "offerSeen": {
+   "subject": "{buyer} åpnet tilbudet ditt: {house}",
+   "head": "Tilbudet er *åpnet*",
+   "body": "{buyer} åpnet nettopp tilbudet ditt ({house}). Et godt tidspunkt å ringe.",
+   "button": "Åpne tilbud"
+  },
+  "offerYes": {
+   "subject": "{buyer} godtok tilbudet ditt: {house}",
+   "head": "Tilbudet er *godtatt*",
+   "body": "{buyer} godtok tilbudet ditt ({house}, {total}). Ta kontakt for å avtale de neste stegene.",
+   "button": "Åpne tilbud"
   }
  },
  "de": {
@@ -808,6 +928,30 @@ export const MAIL_T = {
   },
   "web": {
    "line": "Anhand Ihrer Website erstellt. Laden Sie Ihre Pläne hoch, dann stimmen die Maße exakt."
+  },
+  "copy": {
+   "subject": "Ihre Anfrage: {house} – {maker}",
+   "head": "Ihr *{house}*",
+   "body": "{maker} hat Ihre Anfrage erhalten und meldet sich bei Ihnen. Das haben Sie gewählt:",
+   "button": "Ihr Haus öffnen"
+  },
+  "offer": {
+   "subject": "{maker}: Ihr Angebot – {house}",
+   "head": "Ihr Angebot: *{house}*",
+   "body": "{maker} hat ein Angebot für Sie erstellt: das Haus in 3D, auf Ihrem eigenen Grundstück und mit Preis.",
+   "button": "Angebot ansehen"
+  },
+  "offerSeen": {
+   "subject": "{buyer} hat Ihr Angebot geöffnet: {house}",
+   "head": "Angebot *geöffnet*",
+   "body": "{buyer} hat gerade Ihr Angebot ({house}) geöffnet. Ein guter Moment für einen Anruf.",
+   "button": "Angebote öffnen"
+  },
+  "offerYes": {
+   "subject": "{buyer} hat Ihr Angebot angenommen: {house}",
+   "head": "Angebot *angenommen*",
+   "body": "{buyer} hat Ihr Angebot ({house}, {total}) angenommen. Melden Sie sich, um die nächsten Schritte abzustimmen.",
+   "button": "Angebote öffnen"
   }
  }
 };

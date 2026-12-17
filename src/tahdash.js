@@ -17,6 +17,7 @@
 // (Gmail too) only when someone in the team adds them. If the first house came from a Gmail address, that address
 // is the company and everyone else is added. Table tah_team keeps who joined how, and who was removed.
 import { dashSite, dashSiteAction } from './tahsite.js';
+import { propTables, dashProp, cleanInq, view as propView } from './tahprop.js';
 import { mail, LANGS } from './tahmail.js';
 import { makerLangs, setMakerLangs, prospectCols } from './tahprosp.js';
 import { PLANS, snippet, iframeSnippet } from './tahpay.js';
@@ -142,8 +143,8 @@ export function brandWith(brand, opts) {
 export async function saveInquiry(env, row, q, photos) {
   await dashTables(env);
   const id = rnd(10);
-  await env.HVLOG.prepare('INSERT INTO tah_inq (id, ts, job, co, house, name, email, phone, rows, plot, stage, timing, info, photos) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)')
-    .bind(id, Date.now(), row.id, row.co, row.house, q.name || '', q.email || '', q.phone || '', JSON.stringify(q.rows || []), q.plot || '', q.stage || '', q.timing || '', q.info || '', photos.length).run();
+  await env.HVLOG.prepare('INSERT INTO tah_inq (id, ts, job, co, house, name, email, phone, rows, plot, stage, timing, info, photos, link, lang) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)')
+    .bind(id, Date.now(), row.id, row.co, row.house, q.name || '', q.email || '', q.phone || '', JSON.stringify(q.rows || []), q.plot || '', q.stage || '', q.timing || '', q.info || '', photos.length, q.link || '', q.lang || '').run();
   let i = 0;
   for (const p of photos) await env.TAHKV.put(`inq/${id}/${i++}`, p.bytes, { metadata: { type: p.type }, expirationTtl: 400 * 86400 });
   return id;
@@ -226,7 +227,8 @@ async function home(env, h, co, email) {
   const week = (await d.prepare('SELECT COUNT(*) n FROM tah_inq WHERE co=? AND ts>?').bind(co, now - 7 * DAY).first()).n;
   for (const x of houses) { x.choices = choicesFor(opts0, x.own); delete x.own; delete x.choices.own; }
   for (const x of houses) Object.assign(x, cur.per[x.id] || { visitors: 0, designed: 0, ar: 0 }, { inquiries: inqBy[x.id] || 0 });
-  const { results: inq } = await d.prepare('SELECT id, ts, job, house, name, email, phone, rows, plot, stage, timing, info, photos, seen FROM tah_inq WHERE co=? ORDER BY ts DESC LIMIT 200').bind(co).all();
+  await propTables(env);
+  const { results: inq } = await d.prepare('SELECT id, ts, job, house, name, email, phone, rows, plot, stage, timing, info, photos, seen, link FROM tah_inq WHERE co=? ORDER BY ts DESC LIMIT 200').bind(co).all();
   const m = await h.makerOf(env, co);
   const mk = await d.prepare('SELECT opts, seen_host, seen_ts FROM tah_maker WHERE co=?').bind(co).first();
   let opts = null; try { opts = mk && mk.opts ? JSON.parse(mk.opts) : null; } catch {}
@@ -273,7 +275,23 @@ export async function handleDash(request, env, ctx, h, who, parts) {
       out.mylang = (t && t.lang) || null;
     } catch (e) { console.error('tah dash langs', e && e.message); }
     try { out.web = await dashSite(env, h.siteKit(), d, co); } catch (e) { console.error('tah dash site', e && e.message); }   // "From your website"
+    try {   // offers the company has made (Eva 17.12)
+      await propTables(env);
+      const { results } = await d.prepare('SELECT p.*, j.house FROM tah_prop p LEFT JOIN tah_jobs j ON j.id=p.job WHERE p.co=? ORDER BY p.updated DESC LIMIT 200').bind(co).all();
+      out.props = results.map(propView);
+      out.inqSet = ((await optsOf(env, co)) || {}).inq || null;
+    } catch (e) { console.error('tah dash props', e && e.message); }
     return json(out);
+  }
+  // offers (tahprop.js)
+  if (/^prop/.test(what || '')) { const r = await dashProp(request, env, ctx, h, d, who, what, a, body, pricingOf, optsOf); if (r) return r; }
+  // inquiries: more addresses, a webhook
+  if (what === 'inq-settings' && request.method === 'POST') {
+    await h.makerOf(env, co);
+    const cur = (await optsOf(env, co)) || {};
+    cur.inq = cleanInq(await body(), cur.inq);
+    await d.prepare('UPDATE tah_maker SET opts=? WHERE co=?').bind(JSON.stringify(cur), co).run();
+    return json({ ok: true, inq: cur.inq });
   }
   if (/^site-/.test(what || '') && request.method === 'POST') {
     const r = await dashSiteAction(request, env, ctx, h.siteKit(), d, who, what, await body());
