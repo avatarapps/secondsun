@@ -331,6 +331,7 @@ async function humanOk(env, token, request) {
   try {
     const f = new FormData(); f.append('secret', env.TURNSTILE_SECRET); f.append('response', String(token)); f.append('remoteip', request.headers.get('cf-connecting-ip') || '');
     const r = await fetch('https://challenges.cloudflare.com/turnstile/v0/siteverify', { method: 'POST', body: f }).then(r => r.json());
+    if (!(r && r.success)) { console.error('tah turnstile', JSON.stringify(r && r['error-codes'])); humanOk.last = (r && r['error-codes']) || []; }
     return !!(r && r.success);
   } catch (e) { console.error('tah turnstile', e && e.message); return true; }   // their outage must not stop real makers
 }
@@ -486,7 +487,7 @@ async function handleUpload(request, env, ctx, buildMime) {
   if (!maker || !house) return fail(400, 'missing', 'Add the company and house name.');
   if (!EMAIL_RE.test(email)) return fail(400, 'email', 'Please check the e-mail address.');
   if (clean(form.get('website'), 100)) return json({ ok: true, id: newId() });   // honeypot
-  if (!tokenOk(request, env) && !(await humanOk(env, form.get('cf-turnstile-response'), request))) return fail(403, 'human', 'Please try again.');
+  if (!tokenOk(request, env) && !(await humanOk(env, form.get('cf-turnstile-response'), request))) { const x = await fail(403, 'human', 'Please try again.').json(); return json({ ...x, codes: humanOk.last || [] }, 403); }
   const hasFiles = form.getAll('files').some(f => f && typeof f === 'object' && f.size > 0);
   const siteHouse = clean(form.get('site_house'), 80);
   // TAH_SCAN = "on" once the pipeline reads job.json scan_site (drawings chat); until then a website still builds one house
