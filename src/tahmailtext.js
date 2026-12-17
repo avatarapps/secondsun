@@ -157,6 +157,12 @@ export const MAIL_T = {
    "head": "Offer *accepted*",
    "body": "{buyer} accepted your offer for {house} ({total}). Get in touch to agree the next steps.",
    "button": "Open offers"
+  },
+  "confirm": {
+   "subject": "Start building {house}",
+   "head": "One click to *start*",
+   "body": "Click the button and we start building {house} in 3D. It’s usually ready within minutes, at most a few hours.",
+   "button": "Start building"
   }
  },
  "et": {
@@ -316,6 +322,12 @@ export const MAIL_T = {
    "head": "Pakkumine *vastu võetud*",
    "body": "{buyer} võttis vastu sinu pakkumise ({house}, {total}). Võta ühendust ja leppige kokku järgmised sammud.",
    "button": "Ava pakkumised"
+  },
+  "confirm": {
+   "subject": "Alusta: {house}",
+   "head": "Üks klõps ja *alustame*",
+   "body": "Vajuta nuppu ja hakkame {house} 3D-s ehitama. Tavaliselt valmib see mõne minutiga, hiljemalt paari tunniga.",
+   "button": "Alusta ehitamist"
   }
  },
  "fi": {
@@ -475,6 +487,12 @@ export const MAIL_T = {
    "head": "Tarjous *hyväksytty*",
    "body": "{buyer} hyväksyi tarjouksesi ({house}, {total}). Ota yhteyttä ja sopikaa seuraavista vaiheista.",
    "button": "Avaa tarjoukset"
+  },
+  "confirm": {
+   "subject": "Aloita: {house}",
+   "head": "Yksi klikkaus ja *aloitamme*",
+   "body": "Paina painiketta, niin aloitamme talon {house} rakentamisen 3D:nä. Yleensä se on valmis muutamassa minuutissa, viimeistään parissa tunnissa.",
+   "button": "Aloita rakentaminen"
   }
  },
  "sv": {
@@ -634,6 +652,12 @@ export const MAIL_T = {
    "head": "Offerten är *accepterad*",
    "body": "{buyer} accepterade din offert ({house}, {total}). Hör av dig för att komma överens om nästa steg.",
    "button": "Öppna offerter"
+  },
+  "confirm": {
+   "subject": "Starta: {house}",
+   "head": "Ett klick så *börjar vi*",
+   "body": "Klicka på knappen så börjar vi bygga {house} i 3D. Oftast är det klart inom några minuter, som mest några timmar.",
+   "button": "Börja bygga"
   }
  },
  "no": {
@@ -793,6 +817,12 @@ export const MAIL_T = {
    "head": "Tilbudet er *godtatt*",
    "body": "{buyer} godtok tilbudet ditt ({house}, {total}). Ta kontakt for å avtale de neste stegene.",
    "button": "Åpne tilbud"
+  },
+  "confirm": {
+   "subject": "Start: {house}",
+   "head": "Ett klikk, så *starter vi*",
+   "body": "Klikk på knappen, så begynner vi å bygge {house} i 3D. Vanligvis er det klart i løpet av noen minutter, maks noen timer.",
+   "button": "Start byggingen"
   }
  },
  "de": {
@@ -952,6 +982,12 @@ export const MAIL_T = {
    "head": "Angebot *angenommen*",
    "body": "{buyer} hat Ihr Angebot ({house}, {total}) angenommen. Melden Sie sich bei {buyer}, um die nächsten Schritte abzustimmen.",
    "button": "Angebote öffnen"
+  },
+  "confirm": {
+   "subject": "Jetzt starten: {house}",
+   "head": "Ein Klick und *es geht los*",
+   "body": "Klicken Sie auf den Button, dann beginnen wir mit dem Bau von {house} in 3D. Meist ist es in wenigen Minuten fertig, spätestens in ein paar Stunden.",
+   "button": "Bau starten"
   }
  }
 };

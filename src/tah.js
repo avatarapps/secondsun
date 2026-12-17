@@ -33,7 +33,7 @@ const MODELS = new Set(['claude-opus-5-5', 'claude-sonnet-5-5']);
 const MAX_READ_BODY = 20 * 1024 * 1024, MAX_TOKENS = 16000;
 const TRUSTED_IP = 'token';   // tokeniga üles laaditud tööde ip-väli
 const MAX_FILES = 8, MAX_FILE = 24 * 1024 * 1024, MAX_TOTAL = 60 * 1024 * 1024;
-const PER_IP_DAY = 3, ALL_DAY = 30;              // uploads per address / in total per 24 h (model calls cost money)
+const PER_IP_DAY = 3;              // uploads per address per 24 h (model calls cost money); the day's total: TAH_DAY_BUILDS
 const REPO = 'avatarapps/homeview-ios';
 
 // ---- helpers ------------------------------------------------------------------------------
@@ -202,7 +202,7 @@ const companyKey = (email) => { const e = String(email || '').trim().toLowerCase
 // the house's area: the maker's own number (drawings or website, e.g. Fridhem 113) before the model's (Eva 17.12)
 export const areaOf = (res, gross) => { const a = (res && res.checks && res.checks.area) || {}; return a.drawing_gross || a.model_gross || gross || null; };
 const houseKey = (h) => String(h || '').toLowerCase().replace(/\s+/g, '');
-const HOLDS_FREE = "('queued','working','ready','review','published')";
+const HOLDS_FREE = "('queued','confirm','waiting','working','ready','review','published')";
 // a paying company: its plan (houses) — the one-free-house rule does not apply, published houses go live up to the plan
 async function planOf(d, co) {
   try { return await d.prepare("SELECT houses FROM tah_acct WHERE co=? AND status IN ('active','trialing','past_due') ORDER BY updated DESC LIMIT 1").bind(co).first(); }
@@ -237,12 +237,23 @@ const SERIF = "font-family:'Instrument Serif',Georgia,'Times New Roman',serif", 
 function makerHtml(title, accent, body, button, lang = 'en') { return makerHtmlL(lang, `${title} is *${accent}*`, body, button); }
 const MAKER_MAIL = {
   upload: (lang, house) => mailT(lang, 'upload', { house }),
+  confirm: (lang, house, link, x) => mailT(lang, 'confirm', { house, href: x.href }),
   // DRAFT (Eva has not approved yet): sent only with TAH_FIX_MAIL = "on"
   fix: (lang, house, link, fix) => mailT(lang, 'fix', { house, href: link, extraText: '\n' + fix.map(f => '- ' + f.text).join('\n'),
     extraHtml: '<br>' + fix.map(f => '· ' + escH(f.text)).join('<br>') }),
   ready: (lang, house, link, x) => mailT(lang, 'ready', { house, href: link, ...(x && x.web ? { extraText: '\n\n' + tMail(lang, 'web.line'), extraHtml: '<br><br>' + escH(tMail(lang, 'web.line')) } : {}) }),
 };
-const houseLink = (id) => `https://tryahouse.com/h/${id}`;   // one link for the maker and everyone they share it with
+const houseLink = (id) => `https://tryahouse.com/h/${id}`;
+const confirmLink = (id, okey) => `https://tryahouse.com/api/tah/confirm/${id}?o=${okey}`;
+// the link in the e-mail to a free mailbox: the build starts, then the house page
+async function handleConfirm(env, id, request, buildMime) {
+  const o = new URL(request.url).searchParams.get('o') || '';
+  if (!ID_RE.test(id || '')) return fail(404, 'not_found', 'No such house.');
+  const d = await db(env), row = await d.prepare('SELECT id, okey, status, email FROM tah_jobs WHERE id=?').bind(id).first();
+  if (!row || !row.okey || row.okey !== o) return fail(404, 'not_found', 'No such house.');
+  if (row.status === 'confirm') await gateStart(env, id, { email: row.email, confirmed: true }, buildMime);
+  return Response.redirect(`https://tryahouse.com/h/${id}?o=${encodeURIComponent(o)}`, 302);
+}   // one link for the maker and everyone they share it with
 async function mailMaker(env, kind, row, id, extra) {
   if (env.TAH_MAKER_MAIL !== 'on' || !env.MAKER_EMAIL || !MAKER_MAIL[kind] || row.ip === TRUSTED_IP || !EMAIL_RE.test(row.email || '')) return;
   if (kind === 'fix' && env.TAH_FIX_MAIL !== 'on') return;
@@ -270,6 +281,58 @@ async function dispatch(env, id) {
     body: JSON.stringify({ event_type: 'tah-job', client_payload: { id, api: 'https://tryahouse.com/api/tah' } }),
   });
   return r.status === 204 ? null : `GitHub ${r.status}: ${(await r.text()).slice(0, 200)}`;
+}
+// ---- how many builds run, and what they cost (Eva 17.12) -----------------------------------------------------
+// Builds without the token: a free mailbox (gmail…) starts only from the link in the e-mail; at most TAH_DAY_BUILDS (30) a
+// day, the rest wait ("waiting") for the daily cron and Eva hears once a day. Token builds (prospects, tests, reruns) don't count.
+const dayK = (t = Date.now()) => new Date(t).toISOString().slice(0, 10), monK = (t = Date.now()) => new Date(t).toISOString().slice(0, 7);
+const dayLimit = (env) => Math.max(1, parseInt(env.TAH_DAY_BUILDS || '30', 10) || 30);
+const isFreeMail = (email) => FREE_MAIL.has(String(email || '').toLowerCase().split('@')[1] || '');
+async function bump(env, key, by, ttl) { const n = Number(await env.TAHKV.get(key) || 0) + by; await env.TAHKV.put(key, String(n), ttl ? { expirationTtl: ttl } : {}); return n; }
+async function counted(env, id) { await bump(env, 'lim/b/' + dayK(), 1, 4 * 86400); await bump(env, 'lim/bm/' + monK(), 1, 400 * 86400); return startJob(env, id); }
+async function gateStart(env, id, o, buildMime) {
+  const d = await db(env);
+  if (!o.confirmed && isFreeMail(o.email) && !(await planOf(d, companyKey(o.email)))) {
+    await d.prepare("UPDATE tah_jobs SET status='confirm', updated=? WHERE id=?").bind(Date.now(), id).run();
+    return { state: 'confirm' };
+  }
+  const n = Number(await env.TAHKV.get('lim/b/' + dayK()) || 0);
+  if (n >= dayLimit(env)) {
+    await d.prepare("UPDATE tah_jobs SET status='waiting', updated=? WHERE id=?").bind(Date.now(), id).run();
+    if (!(await env.TAHKV.get('lim/w/' + dayK()))) {
+      await env.TAHKV.put('lim/w/' + dayK(), '1', { expirationTtl: 2 * 86400 });
+      await mailEva(env, buildMime, `Try a House: päevalimiit täis (${dayLimit(env)})`,
+        `Täna on tehtud ${n} ehitust. Uued majad jäävad järjekorda (waiting) ja käivituvad homme hommikul.\nLimiiti muudab TAH_DAY_BUILDS (wrangler.jsonc).\n\nhttps://tryahouse.com/admin/`);
+    }
+    return { state: 'waiting' };
+  }
+  return { state: 'started', err: await counted(env, id) };
+}
+// the daily cron: the houses that waited start, up to today's limit
+async function releaseWaiting(env) {
+  const d = await db(env), room = dayLimit(env) - Number(await env.TAHKV.get('lim/b/' + dayK()) || 0);
+  if (room <= 0) return;
+  const { results } = await d.prepare("SELECT id FROM tah_jobs WHERE status='waiting' ORDER BY ts LIMIT ?").bind(room).all();
+  for (const r of results) await counted(env, r.id);
+}
+// what the AI reader cost (USD per million tokens; 5-minute cache writes)
+const PRICE = { 'claude-opus-5-5': [4, 20, 5, 0.2], 'claude-sonnet-5-5': [2, 10, 2.5, 0.1] };
+async function logCost(env, model, u) {
+  const p = PRICE[model]; if (!p || !u) return;
+  const usd = ((u.input_tokens || 0) * p[0] + (u.output_tokens || 0) * p[1] + (u.cache_creation_input_tokens || 0) * p[2] + (u.cache_read_input_tokens || 0) * p[3]) / 1e6;
+  const m = Math.round(usd * 1e4);   // in 1/100 cents
+  if (!m) return;
+  await bump(env, 'cost/d/' + dayK(), m, 40 * 86400); await bump(env, 'cost/m/' + monK(), m, 400 * 86400);
+}
+// Cloudflare Turnstile (invisible): on once Eva has set TURNSTILE_SECRET; the token comes as cf-turnstile-response
+async function humanOk(env, token, request) {
+  if (!env.TURNSTILE_SECRET) return true;
+  if (!token) return false;
+  try {
+    const f = new FormData(); f.append('secret', env.TURNSTILE_SECRET); f.append('response', String(token)); f.append('remoteip', request.headers.get('cf-connecting-ip') || '');
+    const r = await fetch('https://challenges.cloudflare.com/turnstile/v0/siteverify', { method: 'POST', body: f }).then(r => r.json());
+    return !!(r && r.success);
+  } catch (e) { console.error('tah turnstile', e && e.message); return true; }   // their outage must not stop real makers
 }
 async function startJob(env, id) {
   const err = await dispatch(env, id);
@@ -321,7 +384,7 @@ async function collect(stream) {
   return msg;
 }
 
-async function handleRead(request, env) {
+async function handleRead(request, env, ctx) {
   const g = guard(request, env); if (g) return g;
   if (request.method !== 'POST') return fail(405, 'method', 'POST only.');
   if (!env.ANTHROPIC_API_KEY) return fail(503, 'ai_not_configured', 'ANTHROPIC_API_KEY is not set.');
@@ -339,13 +402,17 @@ async function handleRead(request, env) {
     body: JSON.stringify(body),
   });
   if (!up.ok) return new Response(await up.text(), { status: up.status, headers: { 'content-type': 'application/json' } });
-  if (passStream) return new Response(up.body, { headers: { 'content-type': 'text/event-stream', 'cache-control': 'no-store' } });
+  if (passStream) {
+    const [a, b] = up.body.tee();
+    ctx.waitUntil(collect(b).then(m => logCost(env, body.model, m && m.usage)).catch(() => {}));
+    return new Response(a, { headers: { 'content-type': 'text/event-stream', 'cache-control': 'no-store' } });
+  }
   const { readable, writable } = new TransformStream();
   const w = writable.getWriter(), enc = new TextEncoder();
   const keep = setInterval(() => { w.write(enc.encode(' ')).catch(() => {}); }, 10000);
   (async () => {
     let out;
-    try { out = await collect(up.body); }
+    try { out = await collect(up.body); await logCost(env, body.model, out && out.usage).catch(() => {}); }
     catch (e) { out = { type: 'error', error: { type: 'proxy_error', message: String(e && e.message || e) } }; }
     clearInterval(keep);
     try { await w.write(enc.encode(JSON.stringify(out))); await w.close(); } catch {}
@@ -383,9 +450,9 @@ async function takeFiles(form) {
 const cleanSite = (v) => { let t = clean(v, 200).trim(); if (!t) return ''; t = t.replace(/^https?:\/\//i, '').replace(/\/+$/, ''); return /^[a-z0-9.-]+\.[a-z]{2,}(\/\S*)?$/i.test(t) ? t : ''; };
 
 // add files to an existing job (same house again, or the house page's "Add …" button) and run it again
-async function appendFiles(env, d, id, kept, website) {
+async function appendFiles(env, d, id, kept, website, buildMime) {
   const job = (await env.TAHKV.get(`job/${id}/in/job.json`, 'json')) || { files: [] };
-  const row = await d.prepare('SELECT files FROM tah_jobs WHERE id=?').bind(id).first();
+  const row = await d.prepare('SELECT files, status, ip FROM tah_jobs WHERE id=?').bind(id).first();
   const have = new Set(job.files || []), list = JSON.parse((row && row.files) || '[]');
   for (const f of kept) {
     let n = f.name, k = 2; while (have.has(n)) n = f.name.replace(/(\.\w+)$/, ` (${k++})$1`);
@@ -396,8 +463,11 @@ async function appendFiles(env, d, id, kept, website) {
   // a house made from the website: the maker's own drawings win, it is built again from them (Eva 16.12)
   if (kept.length && job.find_from) { job.was_from_site = { find_from: job.find_from, site_house: job.site_house || null }; delete job.find_from; delete job.site_house; delete job.house_from_site; }
   await env.TAHKV.put(`job/${id}/in/job.json`, JSON.stringify(job, null, 1));
-  await d.prepare("UPDATE tah_jobs SET files=?, status='queued', updated=?, website=COALESCE(?, website), fromweb=CASE WHEN ? THEN 0 ELSE fromweb END WHERE id=?").bind(JSON.stringify(list), Date.now(), website || null, kept.length ? 1 : 0, id).run();
-  return startJob(env, id);
+  const wait = row && (row.status === 'confirm' || row.status === 'waiting') ? row.status : 'queued';   // not confirmed yet: it stays so
+  await d.prepare("UPDATE tah_jobs SET files=?, status=?, updated=?, website=COALESCE(?, website), fromweb=CASE WHEN ? THEN 0 ELSE fromweb END WHERE id=?").bind(JSON.stringify(list), wait, Date.now(), website || null, kept.length ? 1 : 0, id).run();
+  if (wait !== 'queued') return null;
+  if (row && row.ip === TRUSTED_IP) return startJob(env, id);
+  return (await gateStart(env, id, { confirmed: true }, buildMime)).err || null;
 }
 
 async function handleUpload(request, env, ctx, buildMime) {
@@ -416,6 +486,7 @@ async function handleUpload(request, env, ctx, buildMime) {
   if (!maker || !house) return fail(400, 'missing', 'Add the company and house name.');
   if (!EMAIL_RE.test(email)) return fail(400, 'email', 'Please check the e-mail address.');
   if (clean(form.get('website'), 100)) return json({ ok: true, id: newId() });   // honeypot
+  if (!tokenOk(request, env) && !(await humanOk(env, form.get('cf-turnstile-response'), request))) return fail(403, 'human', 'Please try again.');
   const hasFiles = form.getAll('files').some(f => f && typeof f === 'object' && f.size > 0);
   const siteHouse = clean(form.get('site_house'), 80);
   // TAH_SCAN = "on" once the pipeline reads job.json scan_site (drawings chat); until then a website still builds one house
@@ -431,17 +502,15 @@ async function handleUpload(request, env, ctx, buildMime) {
   const trusted = tokenOk(request, env);
   const d = await db(env), ip = trusted ? TRUSTED_IP : await ipKey(request), since = Date.now() - 864e5;
   if (!trusted) {
-    const [mine, all] = await Promise.all([
-      d.prepare('SELECT COUNT(*) n FROM tah_jobs WHERE ip=? AND ts>?').bind(ip, since).first(),
-      d.prepare('SELECT COUNT(*) n FROM tah_jobs WHERE ts>? AND ip<>?').bind(since, TRUSTED_IP).first(),
-    ]);
-    if ((mine && mine.n >= PER_IP_DAY) || (all && all.n >= ALL_DAY)) return fail(429, 'busy', 'We have many houses in the works today. Please try again tomorrow.');
+    // per address; the day's total no longer refuses: over TAH_DAY_BUILDS a house waits for the next day (gateStart)
+    const mine = await d.prepare('SELECT COUNT(*) n FROM tah_jobs WHERE ip=? AND ts>?').bind(ip, since).first();
+    if (mine && mine.n >= PER_IP_DAY) return fail(429, 'busy', 'We have many houses in the works today. Please try again tomorrow.');
   }
   const co = companyKey(email), hk = houseKey(house);
   if (!trusted) await upsertContact(env, { email, company: maker, website, src, co });
   let extraOf = null, same = null;
   if (!trusted && !(await planOf(d, co))) {
-    const prev = (await d.prepare(`SELECT id, house, hk, okey, status FROM tah_jobs WHERE co=? AND ip<>? AND status IN ('queued','working','ready','review','published','failed') ORDER BY ts DESC`).bind(co, TRUSTED_IP).all()).results;
+    const prev = (await d.prepare(`SELECT id, house, hk, okey, status FROM tah_jobs WHERE co=? AND ip<>? AND status IN ('queued','confirm','waiting','working','ready','review','published','failed') ORDER BY ts DESC`).bind(co, TRUSTED_IP).all()).results;
     same = prev.find(r => (r.hk || houseKey(r.house)) === hk) || null;
     if (!same) extraOf = prev.find(r => r.status !== 'failed') || null;
   }
@@ -450,7 +519,7 @@ async function handleUpload(request, env, ctx, buildMime) {
     let okey = same.okey;
     if (!okey) { okey = newKey(); await d.prepare('UPDATE tah_jobs SET okey=? WHERE id=?').bind(okey, same.id).run(); }
     ctx.waitUntil((async () => {
-      const e = await appendFiles(env, d, same.id, kept, website);
+      const e = await appendFiles(env, d, same.id, kept, website, buildMime);
       await mailEva(env, buildMime, `Try a House: failid lisatud – ${maker}, ${house}`,
         `${maker} (${email}) laadis maja „${house}“ uuesti üles: ${kept.length} faili lisati sama töö juurde ja töö käivitus uuesti.` +
         (e ? `\nTöö käivitamine ebaõnnestus: ${e}` : '') + `\n\nJärjekord: https://tryahouse.com/admin/#${same.id}`);
@@ -481,15 +550,16 @@ async function handleUpload(request, env, ctx, buildMime) {
       `${maker} (${email}) laadis üles teise maja „${house}“. Tasuta maja on „${extraOf.house}“.\nJoonised on salvestatud, mudelit ei tehtud.\n${note ? 'Märkus: ' + note + '\n' : ''}\nJärjekord: https://tryahouse.com/admin/#${id}`));
     return json({ ok: true, id, o: okey, extra: true, free: { id: extraOf.id, house: extraOf.house } });
   }
+  const g = trusted ? { state: 'started', err: await startJob(env, id) } : await gateStart(env, id, { email }, buildMime), err = g.err;
   ctx.waitUntil((async () => {
-    const err = await startJob(env, id);
     if (trusted) return;
-    await mailMaker(env, 'upload', { house, email, ip, okey }, id);
+    if (g.state === 'confirm') await mailMaker(env, 'confirm', { house, email, ip, okey }, id, { href: confirmLink(id, okey) });
+    else await mailMaker(env, 'upload', { house, email, ip, okey }, id);
     await mailEva(env, buildMime, `Try a House: uus maja – ${maker}, ${house}`,
       (job.find_from ? `${maker} andis ainult kodulehe: ${job.find_from}\nJooniste otsija leiab sealt maja.` : `${maker} laadis üles maja „${house}“ (${kept.length} faili).`) + `\nE-post: ${email}\n${website ? 'Koduleht: ' + website + '\n' : ''}${note ? 'Märkus: ' + note + '\n' : ''}` +
-      (err ? `\nTöö käivitamine ebaõnnestus: ${err}\n` : '\nTöö käivitus.\n') + `\nJärjekord: https://tryahouse.com/admin/#${id}`);
+      (g.state === 'confirm' ? '\nTasuta postkast: ehitus algab, kui tootja klõpsab kirjas linki.\n' : g.state === 'waiting' ? '\nPäevalimiit täis: töö ootab homseni.\n' : err ? `\nTöö käivitamine ebaõnnestus: ${err}\n` : '\nTöö käivitus.\n') + `\nJärjekord: https://tryahouse.com/admin/#${id}`);
   })());
-  return json({ ok: true, id, o: okey });
+  return json({ ok: true, id, o: okey, ...(g.state === 'confirm' ? { confirm: true } : {}) });
 }
 
 // ---- the house page tryahouse.com/h/<id> (owner: ?o=<key>) ----------------------------------------------
@@ -511,6 +581,7 @@ async function houseState(env, d, row, id) {
   }
   else if (row.status === 'review' && res.review_kind === 'maker') status = 'fix';
   else if (row.status === 'extra') status = 'extra';
+  else if (row.status === 'confirm') status = 'confirm';   // a free mailbox: the build starts from the e-mail link
   return { res, status, plan };
 }
 async function handleHouse(request, env, id) {
@@ -562,7 +633,7 @@ async function handleAdd(request, env, ctx, id, buildMime) {
   const { kept, err } = await takeFiles(form);
   if (err) return err;
   ctx.waitUntil((async () => {
-    const e = await appendFiles(env, d, id, kept, '');
+    const e = await appendFiles(env, d, id, kept, '', buildMime);
     await mailEva(env, buildMime, `Try a House: failid lisatud – ${row.maker}, ${row.house}`,
       `${row.maker} (${row.email}) lisas maja lehelt ${kept.length} faili. Töö käivitus uuesti.` + (e ? `\nTöö käivitamine ebaõnnestus: ${e}` : '') + `\n\nJärjekord: https://tryahouse.com/admin/#${id}`);
   })());
@@ -790,6 +861,12 @@ async function handleAdmin(request, env, ctx, parts, buildMime) {
   const [what, id, ...rest] = parts;
   const h = helpers(buildMime);
   if (what === 'overview') return json(await adminOverview(env, h, followList));
+  if (what === 'usage') {   // builds today / this month and what the AI reader cost (Eva 17.12)
+    const g = (k) => env.TAHKV.get(k).then(v => Number(v || 0));
+    const [bd, bm, cd, cm, wait, conf] = await Promise.all([g('lim/b/' + dayK()), g('lim/bm/' + monK()), g('cost/d/' + dayK()), g('cost/m/' + monK()),
+      d.prepare("SELECT COUNT(*) n FROM tah_jobs WHERE status='waiting'").first(), d.prepare("SELECT COUNT(*) n FROM tah_jobs WHERE status='confirm'").first()]);
+    return json({ ok: true, today: bd, month: bm, limit: dayLimit(env), costToday: cd / 1e4, costMonth: cm / 1e4, waiting: wait.n, confirm: conf.n, turnstile: !!env.TURNSTILE_SECRET });
+  }
   if (what === 'requests') return json(await adminRequests(env, h));
   if (what === 'prospects') return json(await adminProspects(env, h));
   if (what === 'hv-client') return hvClient(env, id || '');
@@ -881,7 +958,7 @@ async function handleAdmin(request, env, ctx, parts, buildMime) {
 
 // ---- router ---------------------------------------------------------------------------------------
 // what tahsite.js needs from here
-const siteKit = (buildMime) => ({ db, newId, newKey, dispatch, startJob, ipKey, companyKey, houseKey, upsertContact, makerOf, planOf, ownerOk, tokenOk, cleanSite,
+const siteKit = (buildMime) => ({ db, newId, newKey, dispatch, startJob, gateStart: (e, id, o) => gateStart(e, id, o, buildMime), confirmLink, humanOk, ipKey, companyKey, houseKey, upsertContact, makerOf, planOf, ownerOk, tokenOk, cleanSite,
   HOLDS_FREE, TRUSTED_IP, mailMaker, mailMakerKind, mailLang: (e, email, co) => mailLang(e, helpers(buildMime), email, co),
   mailEva: (e, subject, text) => mailEva(e, buildMime, subject, text) });
 const helpers = (buildMime) => ({ siteKit: () => siteKit(buildMime), db, companyKey, coOf, makerHtml, makerOf, setDomains, houseSlug, makeToken, readToken, hot, upsertContact,
@@ -893,13 +970,14 @@ export async function tahDaily(env, buildMime) {
   try { await expireProspects(env, helpers(buildMime)); } catch (e) { console.error('tah expire', e && e.message); }
   await followUps(env, helpers(buildMime));
   try { await weeklyRescan(env, siteKit(buildMime)); } catch (e) { console.error('tah rescan', e && e.message); }
+  try { await releaseWaiting(env); } catch (e) { console.error('tah waiting', e && e.message); }
 }
 export async function handleTah(request, env, ctx, url, buildMime) {
   const p = url.pathname.replace(/^\/api\/tah\/?/, '').split('/').filter(Boolean).map(decodeURIComponent);
   const h = helpers(buildMime);   // for tahpay.js and tahcrm.js
   try {
     switch (p[0]) {
-      case 'read': return await handleRead(request, env);
+      case 'read': return await handleRead(request, env, ctx);
       case 'upload': return await handleUpload(request, env, ctx, buildMime);
       case 'job': return await handleStatus(env, p[1] || '');
       case 'model': return await handleModel(env, p[1] || '', request);
@@ -938,6 +1016,7 @@ export async function handleTah(request, env, ctx, url, buildMime) {
       case 'prospect': return await handleProspect(request, env, ctx, h, p.slice(1), (req) => handleUpload(req, env, ctx, buildMime));
       case 'claim': return await handleClaim(request, env, ctx, h, p[1] || '');
       case 'scan': return await handleScan(request, env, ctx, siteKit(buildMime), p.slice(1));
+      case 'confirm': return await handleConfirm(env, p[1] || '', request, buildMime);
       case 'prop': return await publicProp(request, env, ctx, h, p[1], p[2], pricingOf, optsOf, brandWith, (e, sub, txt) => mailEva(e, buildMime, sub, txt));
     }
   } catch (e) {

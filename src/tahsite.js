@@ -145,12 +145,14 @@ async function build(env, ctx, k, d, scan, keys, by) {
     await env.TAHKV.put(`job/${id}/in/job.json`, JSON.stringify(job, null, 1));
     await d.prepare('INSERT INTO tah_jobs (id, ts, updated, maker, house, email, note, gross, files, status, runs, ip, src, co, hk, reasons, website, okey, sk, fromweb) VALUES (?,?,?,?,?,?,?,?,?,?,0,?,?,?,?,?,?,?,?,1)')
       .bind(id, now, now, scan.maker, h.name, by || scan.email, null, h.area || null, '[]', 'queued', scan.ip, scan.src, scan.co, k.houseKey(h.name), null, job.website, okey, h.key).run();
-    const e = await k.startJob(env, id);
-    out.push({ id, o: okey, house: h.name });
+    // a free mailbox starts from the e-mail link; at most the day's limit (tah.js gateStart); a signed-in maker (by) is confirmed
+    const g = scan.ip === k.TRUSTED_IP ? { state: 'started', err: await k.startJob(env, id) } : await k.gateStart(env, id, { email: by || scan.email, confirmed: !!by }), e = g.err;
+    out.push({ id, o: okey, house: h.name, ...(g.state === 'confirm' ? { confirm: true } : {}) });
     if (scan.ip !== k.TRUSTED_IP) {
-      ctx.waitUntil(k.mailMaker(env, 'upload', { house: h.name, email: by || scan.email, ip: scan.ip, okey, co: scan.co }, id));
+      const row = { house: h.name, email: by || scan.email, ip: scan.ip, okey, co: scan.co };
+      ctx.waitUntil(g.state === 'confirm' ? k.mailMaker(env, 'confirm', row, id, { href: k.confirmLink(id, okey) }) : k.mailMaker(env, 'upload', row, id));
       ctx.waitUntil(k.mailEva(env, `Try a House: maja kodulehelt – ${scan.maker}, ${h.name}`,
-        `${scan.maker} valis kodulehelt maja „${h.name}“ (${h.url || scan.site}).${e ? '\nTöö käivitamine ebaõnnestus: ' + e : '\nTöö käivitus.'}\n\nJärjekord: https://tryahouse.com/admin/#${id}`));
+        `${scan.maker} valis kodulehelt maja „${h.name}“ (${h.url || scan.site}).${g.state === 'confirm' ? '\nTasuta postkast: ehitus algab, kui tootja klõpsab kirjas linki.' : g.state === 'waiting' ? '\nPäevalimiit täis: töö ootab homseni.' : e ? '\nTöö käivitamine ebaõnnestus: ' + e : '\nTöö käivitus.'}\n\nJärjekord: https://tryahouse.com/admin/#${id}`));
     }
   }
   return { out };
