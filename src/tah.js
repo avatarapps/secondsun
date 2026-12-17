@@ -20,7 +20,7 @@ import { upsertContact, handleUnsub, handleOpen, hot, pixel, contacts, csv, foll
 import { handleProspect, handleClaim, adminProspects, expireProspects, makerLangs, mailLang, prospectCols, hvClient, importHv, markProspect } from './tahprosp.js';
 import { mail as mailT, makerHtml as makerHtmlL, langOk, t as tMail } from './tahmail.js';
 import { propTables, publicProp, afterInquiry } from './tahprop.js';
-import { crmCallback, handlePlot } from './tahlink.js';
+import { crmCallback, handlePlot, crmInquiry, crmWon, crmState } from './tahlink.js';
 import { siteTables, uploadScan, scanDone, handleScan, weeklyRescan, adminSite, LANGS_OK } from './tahsite.js';
 import { coOf, handleDash, adminOverview, adminRequests, adminRequestDone, adminRequestImg, optsOf, brandWith, choicesFor, pricesFor, pricingOf, saveInquiry, seenOn, embedJs } from './tahdash.js';
 export { seenOn, embedJs };
@@ -885,6 +885,17 @@ async function handleAdmin(request, env, ctx, parts, buildMime) {
   const [what, id, ...rest] = parts;
   const h = helpers(buildMime);
   if (what === 'overview') return json(await adminOverview(env, h, followList));
+  // Eva: a made-up inquiry and an accepted offer into a maker's connected CRMs (to test HubSpot / Pipedrive)
+  if (what === 'crm-test' && request.method === 'POST') {
+    const b = await request.json().catch(() => ({})), co = String(b.co || '').toLowerCase(), iid = 'test' + Date.now().toString(36);
+    const q = { co, iid, house: 'Test house', name: 'Test Buyer', email: 'test.buyer+' + iid + '@example.com', phone: '+372 5555 0000', value: 125000, currency: 'EUR',
+      rows: [['House', 'Test house', '€110,000'], ['Facade', 'Wood, grey', '+€8,000'], ['Solar panels', 'Yes', '+€7,000']], plot: 'Tallinn', stage: 'Plot bought', timing: 'This year',
+      info: 'Made by Try a House admin to test the CRM link.', photos: 0, link: 'https://tryahouse.com/' };
+    const mails = []; await crmInquiry(env, co, q, (c, p, name) => { mails.push(name); });
+    if (b.won) await crmWon(env, co, { inq: iid, name: q.name, email: q.email, house: q.house, link: 'https://tryahouse.com/', value: 120000, currency: 'EUR' }, (c, p, name) => { mails.push(name); });
+    const deals = {}; for (const p of ['hubspot', 'pipedrive']) deals[p] = await env.TAHKV.get(`crmdeal/${iid}/${p}`);
+    return json({ ok: true, iid, deals, broken: mails, crm: await crmState(env, co) });
+  }
   if (what === 'usage') {   // builds today / this month and what the AI reader cost (Eva 17.12)
     const g = (k) => env.TAHKV.get(k).then(v => Number(v || 0));
     const [bd, bm, cd, cm, wait, conf] = await Promise.all([g('lim/b/' + dayK()), g('lim/bm/' + monK()), g('cost/d/' + dayK()), g('cost/m/' + monK()),
