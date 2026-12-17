@@ -20,7 +20,7 @@ import { upsertContact, handleUnsub, handleOpen, hot, pixel, contacts, csv, foll
 import { handleProspect, handleClaim, adminProspects, expireProspects, makerLangs, mailLang, prospectCols, hvClient, importHv, markProspect } from './tahprosp.js';
 import { mail as mailT, makerHtml as makerHtmlL, langOk, t as tMail } from './tahmail.js';
 import { siteTables, uploadScan, scanDone, handleScan, weeklyRescan, adminSite, LANGS_OK } from './tahsite.js';
-import { coOf, handleDash, adminOverview, adminRequests, adminRequestDone, adminRequestImg, optsOf, brandWith, choicesFor, saveInquiry, seenOn, embedJs } from './tahdash.js';
+import { coOf, handleDash, adminOverview, adminRequests, adminRequestDone, adminRequestImg, optsOf, brandWith, choicesFor, pricesFor, saveInquiry, seenOn, embedJs } from './tahdash.js';
 export { seenOn, embedJs };
 
 const json = (obj, status = 200) => new Response(JSON.stringify(obj), { status, headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' } });
@@ -89,7 +89,7 @@ async function db(env) {
   if (schemaDone) return env.HVLOG;
   await env.HVLOG.exec("CREATE TABLE IF NOT EXISTS tah_jobs (id TEXT PRIMARY KEY, ts INTEGER, updated INTEGER, maker TEXT, house TEXT, email TEXT, note TEXT, gross REAL, files TEXT, status TEXT, reasons TEXT, runs INTEGER DEFAULT 0, ip TEXT, src TEXT, co TEXT, hk TEXT, website TEXT, okey TEXT, pub INTEGER, paid INTEGER)");
   await env.HVLOG.exec('CREATE TABLE IF NOT EXISTS tah_ev (ts INTEGER, v TEXT, s TEXT, d TEXT, p TEXT, ref TEXT, country TEXT, src TEXT)');
-  for (const [t, cs] of [['tah_jobs', ['src', 'co', 'hk', 'website', 'okey', 'pub INTEGER', 'paid INTEGER', 'sk', 'fromweb INTEGER']], ['tah_ev', ['src']]]) {   // tables made before these columns existed
+  for (const [t, cs] of [['tah_jobs', ['src', 'co', 'hk', 'website', 'okey', 'pub INTEGER', 'paid INTEGER', 'sk', 'fromweb INTEGER', 'prices']], ['tah_ev', ['src']]]) {   // tables made before these columns existed
     const cols = (await env.HVLOG.prepare(`PRAGMA table_info(${t})`).all()).results.map(c => c.name);
     for (const c of cs) { const [name, type = 'TEXT'] = c.split(' '); if (!cols.includes(name)) await env.HVLOG.exec(`ALTER TABLE ${t} ADD COLUMN ${name} ${type}`); }
   }
@@ -173,7 +173,7 @@ async function handleMaker(env, slug) {
   const m = await d.prepare('SELECT co FROM tah_maker WHERE slug=?').bind(slug).first();
   if (!m) return fail(404, 'not_found', 'No such page.');
   const opts = await optsOf(env, m.co);   // also makes sure tah_jobs.opts exists
-  const { results } = await d.prepare("SELECT id, house, maker, gross, opts FROM tah_jobs WHERE co=? AND status='published' AND paid=1 ORDER BY ts").bind(m.co).all();
+  const { results } = await d.prepare("SELECT id, house, maker, gross, opts, prices FROM tah_jobs WHERE co=? AND status='published' AND paid=1 ORDER BY ts").bind(m.co).all();
   const seen = new Set(), houses = [];
   let brand = null, maker = '';
   for (const r of results) {
@@ -182,7 +182,7 @@ async function handleMaker(env, slug) {
     if (res.brand) brand = res.brand;
     maker = r.maker || maker;
     const usdz = res.model_usdz && await clipOn(env) ? `https://tryahouse.com/api/tah/model/${r.id}.usdz` : undefined;   // result.json says the USDZ came
-    houses.push({ id: r.id, house: r.house, slug: k, area: areaOf(res, r.gross), model: `/api/tah/model/${r.id}.glb`, usdz, opts: choicesFor(opts, r.opts) });
+    houses.push({ id: r.id, house: r.house, slug: k, area: areaOf(res, r.gross), model: `/api/tah/model/${r.id}.glb`, usdz, opts: choicesFor(opts, r.opts), prices: pricesFor(r.prices, opts) });
   }
   brand = brandWith(brand, opts);
   const o = opts && opts.own ? { own: opts.own } : undefined;   // the maker's own colours: one palette for all their houses
@@ -538,6 +538,7 @@ async function handleHouse(request, env, id) {
   const brand = brandWith(res.brand, opts);
   if (brand) out.brand = brand;
   out.opts = choicesFor(opts, row.opts);
+  const pr = pricesFor(row.prices, opts); if (pr) out.prices = pr;   // the maker's prices and add-ons (Eva 17.12)
   if (status !== 'live') {
     if (!row.prospect) out.email = row.email;   // a prospect's page does not show the address we found
     if (row.website) out.site = row.website;   // the maker's domain for the "on your website" picture
@@ -582,7 +583,7 @@ async function handleDemoInquiry(request, env, ctx, buildMime) {
   const L = LANGS_OK.includes(new URL(request.url).searchParams.get('l')) ? new URL(request.url).searchParams.get('l') : 'en';
   const I = (k, v) => tMail(L, 'inquiry.' + k, v || {});
   const house = line(meta.house, 120) || 'Sume', name = line(meta.name);
-  const rows = Array.isArray(meta.summary) ? meta.summary.slice(0, 20).map(r => line(r && r[0], 60) + ': ' + line(r && r[1])) : [];
+  const rows = Array.isArray(meta.summary) ? meta.summary.slice(0, 40).map(r => line(r && r[0], 60) + ': ' + line(r && r[1]) + (r && r[2] ? ' – ' + line(r[2], 60) : '')) : [];
   const attachments = [];
   let total = 0;
   for (const f of form.getAll('files').filter(f => f && typeof f === 'object' && f.size > 0).slice(0, 5)) {
@@ -627,7 +628,7 @@ async function handleInquiry(request, env, ctx, id, buildMime) {
   if (!EMAIL_RE.test(email) && !phone) return fail(400, 'contact', 'Please add your e-mail or phone.');
   if (!EMAIL_RE.test(email)) email = '';
   const name = line(meta.name);
-  const rows = Array.isArray(meta.summary) ? meta.summary.slice(0, 20).map(r => line(r && r[0], 60) + ': ' + line(r && r[1])) : [];
+  const rows = Array.isArray(meta.summary) ? meta.summary.slice(0, 40).map(r => line(r && r[0], 60) + ': ' + line(r && r[1]) + (r && r[2] ? ' – ' + line(r[2], 60) : '')) : [];
   const attachments = [], kept = [];
   let total = 0;
   for (const f of form.getAll('files').filter(f => f && typeof f === 'object' && f.size > 0).slice(0, 5)) {
@@ -650,7 +651,7 @@ async function handleInquiry(request, env, ctx, id, buildMime) {
       subject: I('subject', { house: row.house }) + (name ? ' – ' + name : ''), text, ...(attachments.length ? { attachments } : {}) });
   } catch (e) { console.error('tah inquiry', e && (e.code || e.message)); return fail(502, 'send', 'Could not send. Please try again.'); }
   try {
-    await saveInquiry(env, row, { name, email, phone, rows: Array.isArray(meta.summary) ? meta.summary.slice(0, 20).map(r => [line(r && r[0], 60), line(r && r[1])]) : [],
+    await saveInquiry(env, row, { name, email, phone, rows: Array.isArray(meta.summary) ? meta.summary.slice(0, 40).map(r => r && r[2] ? [line(r[0], 60), line(r[1]), line(r[2], 60)] : [line(r && r[0], 60), line(r && r[1])]) : [],
       plot: line(meta.plot, 300), stage: line(meta.stage, 60), timing: line(meta.timing, 60), info: clean(meta.info, 4000) }, kept);
   } catch (e) { console.error('tah inquiry save', e && e.message); }
   // Eva gets the signal, not the buyer's personal data (we only deliver it for the maker: DPA)

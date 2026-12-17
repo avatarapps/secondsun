@@ -84,6 +84,34 @@ function cleanOpts(o) {
   }
   return out;
 }
+// ---- prices and add-ons (Eva 17.12): only the maker's own numbers; the configurator only adds them up ---------------------------
+// per house (tah_jobs.prices): { on, base, opt: {group: {optionId: price}}, extras: [{id, name, price, type: 'always'|'check'|'one', group}] }
+// per company (tah_maker.opts.price): { cur, vat: 'incl'|'excl'|'hide' }
+export const CURRENCIES = ['EUR', 'USD', 'GBP', 'SEK', 'NOK', 'DKK', 'CHF', 'PLN', 'CZK', 'AUD', 'NZD', 'CAD'];
+const money = (v) => { if (v === '' || v == null) return null; const n = Math.round(Number(String(v).replace(/[\s\u00a0']/g, '').replace(',', '.')) * 100) / 100; return Number.isFinite(n) && n >= 0 && n < 1e9 ? n : null; };
+export function cleanExtra(x, i) {
+  const type = ['always', 'check', 'one'].includes(x && x.type) ? x.type : 'check';
+  const name = clean(x && x.name, 80); if (!name) return null;
+  return { id: clean(x.id, 12) || ('x' + Date.now().toString(36) + i), name, price: money(x.price), type, ...(type === 'one' ? { group: clean(x.group, 60) || name } : {}) };
+}
+export function cleanPrices(p) {
+  p = p && typeof p === 'object' ? p : {};
+  const opt = {};
+  for (const g of GROUPS) {
+    const m = p.opt && p.opt[g]; if (!m || typeof m !== 'object') continue;
+    const o = {}; for (const [id, v] of Object.entries(m).slice(0, 80)) { const n = money(v); if (n != null) o[clean(id, 30)] = n; }
+    if (Object.keys(o).length) opt[g] = o;
+  }
+  const extras = (Array.isArray(p.extras) ? p.extras : []).slice(0, 40).map(cleanExtra).filter(Boolean);
+  return { on: p.on === true, base: money(p.base), opt, extras };
+}
+export const pricingOf = (opts) => { const x = (opts && opts.price) || {}; return { cur: CURRENCIES.includes(x.cur) ? x.cur : 'EUR', vat: ['incl', 'excl', 'hide'].includes(x.vat) ? x.vat : 'incl' }; };
+// what the buyer's page gets: nothing when prices are off and there are no add-ons
+export function pricesFor(json, opts) {
+  let p = null; try { p = json ? JSON.parse(json) : null; } catch {}
+  if (!p || (!p.on && !(p.extras || []).length)) return undefined;
+  return { on: !!p.on, base: p.base, opt: p.on ? p.opt || {} : {}, extras: (p.extras || []).map(x => p.on ? x : { ...x, price: null }), ...pricingOf(opts) };
+}
 export async function optsOf(env, co) {
   await dashTables(env);
   const m = await env.HVLOG.prepare('SELECT opts FROM tah_maker WHERE co=?').bind(co).first();
@@ -160,7 +188,7 @@ async function planRow(d, co, email) {
 const activePlan = (p) => p && ['active', 'trialing', 'past_due'].includes(p.status) ? p : null;
 
 async function houseRows(env, d, co, plan, had) {
-  const { results } = await d.prepare("SELECT id, house, maker, status, pub, paid, off, ts, gross, website, opts, fromweb FROM tah_jobs WHERE co=? AND status NOT IN ('replaced','gone') ORDER BY ts").bind(co).all();
+  const { results } = await d.prepare("SELECT id, house, maker, status, pub, paid, off, ts, gross, website, opts, fromweb, prices FROM tah_jobs WHERE co=? AND status NOT IN ('replaced','gone') ORDER BY ts").bind(co).all();
   const now = Date.now(), out = [];
   for (const r of results) {
     const res = (await env.TAHKV.get(`job/${r.id}/out/result.json`, 'json')) || {};
@@ -178,7 +206,7 @@ async function houseRows(env, d, co, plan, had) {
     out.push({ id: r.id, house: r.house, maker: r.maker, area: area ? Math.round(area) : null, state, label, ts: r.ts,
       days: null,
       fix, thumb: !!(await env.TAHKV.get(`job/${r.id}/out/thumb.jpg`, 'stream').then(s => { if (s) s.cancel(); return s; })),
-      brand: res.brand || null, website: r.website || '', own: r.opts || null, web: r.fromweb === 1 });
+      brand: res.brand || null, website: r.website || '', own: r.opts || null, web: r.fromweb === 1, prices: (() => { try { return r.prices ? JSON.parse(r.prices) : null; } catch { return null; } })() });
   }
   return out;
 }
@@ -302,13 +330,29 @@ export async function handleDash(request, env, ctx, h, who, parts) {
     // Options page: one house. Houses that still follow the company default keep what they show now;
     // this house's choices become the default for houses that come later.
     const row = await own(x.id); if (!row) return fail(404, 'not_found', 'No such house.');
+    if (x.opts && x.opts.prices) await d.prepare('UPDATE tah_jobs SET prices=? WHERE id=?').bind(JSON.stringify(cleanPrices(x.opts.prices)), row.id).run();
+    if (x.opts && x.opts.pricing) cur.price = pricingOf({ price: x.opts.pricing });
     const o = cleanOpts(x.opts), mine = { off: o.off, hide: o.hide, noCustom: o.noCustom };
     const was = JSON.stringify({ off: cur.off || {}, hide: cur.hide || [], noCustom: cur.noCustom || [] });
     await d.prepare('UPDATE tah_jobs SET opts=? WHERE co=? AND opts IS NULL AND id<>?').bind(was, co, row.id).run();
     await d.prepare('UPDATE tah_jobs SET opts=? WHERE id=?').bind(JSON.stringify(mine), row.id).run();
     const next = { ...cur, ...mine }; if (Object.keys(o.own).length) next.own = o.own; else delete next.own;
     await d.prepare('UPDATE tah_maker SET opts=? WHERE co=?').bind(JSON.stringify(next), co).run();
-    return json({ ok: true, opts: next, choices: mine });
+    const pr = await d.prepare('SELECT prices FROM tah_jobs WHERE id=?').bind(row.id).first();
+    return json({ ok: true, opts: next, choices: mine, prices: pr && pr.prices ? JSON.parse(pr.prices) : null });
+  }
+  // an add-on to every house of the company (same name: left as it is) — 50 houses, one click
+  if (what === 'extra-all') {
+    const x = cleanExtra((await body()).extra, 0); if (!x) return fail(400, 'name', 'Add a name.');
+    const { results } = await d.prepare("SELECT id, prices FROM tah_jobs WHERE co=? AND status NOT IN ('gone','replaced')").bind(co).all();
+    let n = 0;
+    for (const r of results) {
+      let p = {}; try { p = r.prices ? JSON.parse(r.prices) : {}; } catch {}
+      p.extras = Array.isArray(p.extras) ? p.extras : [];
+      if (p.extras.some(e => e.name.toLowerCase() === x.name.toLowerCase())) continue;
+      p.extras.push({ ...x }); await d.prepare('UPDATE tah_jobs SET prices=? WHERE id=?').bind(JSON.stringify(cleanPrices(p)), r.id).run(); n++;
+    }
+    return json({ ok: true, added: n });
   }
   if (what === 'team') {
     const x = await body(), e = String(x.email || '').trim().toLowerCase();
