@@ -489,7 +489,7 @@ async function handleUpload(request, env, ctx, buildMime) {
   if (!maker || !house) return fail(400, 'missing', 'Add the company and house name.');
   if (!EMAIL_RE.test(email)) return fail(400, 'email', 'Please check the e-mail address.');
   if (clean(form.get('website'), 100)) return json({ ok: true, id: newId() });   // honeypot
-  if (!tokenOk(request, env) && !(await humanOk(env, form.get('cf-turnstile-response'), request))) { const x = await fail(403, 'human', 'Please try again.').json(); return json({ ...x, codes: humanOk.last || [] }, 403); }
+  if (!tokenOk(request, env) && !(await humanOk(env, form.get('cf-turnstile-response'), request))) return fail(403, 'human', 'Please try again.');
   const hasFiles = form.getAll('files').some(f => f && typeof f === 'object' && f.size > 0);
   const siteHouse = clean(form.get('site_house'), 80);
   // TAH_SCAN = "on" once the pipeline reads job.json scan_site (drawings chat); until then a website still builds one house
