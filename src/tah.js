@@ -778,7 +778,7 @@ async function handleAdmin(request, env, ctx, parts, buildMime) {
   if (what === 'prospects') return json(await adminProspects(env, h));
   if (what === 'hv-client') return hvClient(env, id || '');
   if (what === 'import-hv' && request.method === 'POST') return importHv(env, h, await request.json().catch(() => ({})));
-  if (/^site-/.test(what || '')) { const r = await adminSite(request, env, ctx, siteKit(buildMime), what, id, markProspect, h); if (r) return r; }
+  if (/^(site-|prospect-email)/.test(what || '')) { const r = await adminSite(request, env, ctx, siteKit(buildMime), what, id, markProspect, h); if (r) return r; }
   if (what === 'request-img') return adminRequestImg(env, id || '');
   if (what === 'request-done' && request.method === 'POST') return json(await adminRequestDone(env, h, await request.json().catch(() => ({}))));
   // Eva opens a maker's dashboard as they see it (her Access login, not their e-mail)

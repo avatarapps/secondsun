@@ -253,6 +253,7 @@ export async function adminSite(request, env, ctx, k, what, id, markProspect, h)
     const made = Object.fromEntries(results.map(r => [r.sk, r.id]));
     return json({ ok: true, id: row.id, site: row.site, status: row.status, maker: row.maker, lang: row.lang, houses: houses.map(x => ({ ...x, job: made[x.key] || null })) });
   }
+  if (what === 'prospect-email' && request.method === 'POST') return adminProspectEmail(env, k, await request.json().catch(() => ({})));
   if (what === 'site-prospect' && request.method === 'POST') {
     const b = await request.json().catch(() => ({}));
     const scan = await d.prepare('SELECT * FROM tah_scan WHERE id=?').bind(clean(b.scan, 12)).first();
@@ -265,9 +266,18 @@ export async function adminSite(request, env, ctx, k, what, id, markProspect, h)
     await d.prepare('INSERT INTO tah_jobs (id, ts, updated, maker, house, email, note, gross, files, status, runs, ip, src, co, hk, reasons, website, okey, sk, fromweb) VALUES (?,?,?,?,?,?,?,?,?,?,0,?,?,?,?,?,?,?,?,1)')
       .bind(jid, now, now, maker, x.name, clean(b.email, 200) || '', null, x.area || null, '[]', 'queued', k.TRUSTED_IP, 'admin', scan.co, k.houseKey(x.name), null, job.website, okey, x.key).run();
     const e = await k.startJob(env, jid);
-    // the maker's address: given, or info@ their domain (it only names the company; nothing is mailed)
-    const r = await (await markProspect(env, h, jid, { maker, website: job.website, lang, email: clean(b.email, 200) || 'info@' + job.website.replace(/^www\./, '') })).json();
+    // the maker's address only if Eva gives it; without it the company is the website's domain (nothing is mailed)
+    const r = await (await markProspect(env, h, jid, { maker, website: job.website, lang, email: clean(b.email, 200) })).json();
     return json({ ok: !e, id: jid, link: r.link || `https://tryahouse.com/h/${jid}`, err: e || null });
   }
   return null;
+}
+
+export async function adminProspectEmail(env, k, b) {
+  const d = await k.db(env), id = clean(b.id, 12), email = clean(b.email, 200).toLowerCase();
+  const row = await d.prepare('SELECT id, website FROM tah_jobs WHERE id=? AND prospect=1').bind(id).first();
+  if (!row) return fail(404, 'not_found', 'No such prospect.');
+  const co = email ? k.companyKey(email) : String(row.website || '').split('/')[0].replace(/^www\./, '');
+  await d.prepare('UPDATE tah_jobs SET email=?, co=? WHERE id=?').bind(email, co, id).run();
+  return json({ ok: true, id, email, co });
 }

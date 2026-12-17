@@ -83,10 +83,13 @@ export async function markProspect(env, h, id, b) {
   const d = await h.db(env); await prospectCols(env);
   const row = await d.prepare('SELECT id, maker, email, website FROM tah_jobs WHERE id=?').bind(id).first();
   if (!row) return fail(404, 'not_found', 'No such house.');
-  const email = clean(b.email, 200).toLowerCase() || row.email;
-  if (!EMAIL_RE.test(email || '')) return fail(400, 'email', 'Add the maker’s e-mail address.');
+  // the maker's address is optional (Eva 17.12: no guessing): without it the company is the website's domain
+  let email = clean(b.email, 200).toLowerCase() || row.email || '';
+  if (email && !EMAIL_RE.test(email)) return fail(400, 'email', 'Check the maker’s e-mail address.');
   const lang = toLang(b.lang || 'en'), maker = clean(b.maker, 120) || row.maker, website = cleanSite(b.website) || row.website || '';
-  const co = h.companyKey(email);
+  const dom = website.split('/')[0].replace(/^www\./, '');
+  if (!email && !dom) return fail(400, 'email', 'Add the maker’s e-mail address or website.');
+  const co = email ? h.companyKey(email) : dom;
   await d.prepare('UPDATE tah_jobs SET prospect=1, lang=?, email=?, co=?, maker=?, website=? WHERE id=?').bind(lang, email, co, maker, website || null, id).run();
   // the maker's page speaks their language from the start (unless they already chose)
   const m = await h.makerOf(env, co), cur = await d.prepare('SELECT langs FROM tah_maker WHERE co=?').bind(m.co).first();
@@ -227,9 +230,10 @@ export async function importHv(env, h, b) {
   const d = await h.db(env); await prospectCols(env);
   const folder = String(b.folder || ''), email = clean(b.email, 200).toLowerCase(), maker = clean(b.maker, 120);
   if (!HV_FOLDER.test(folder)) return fail(400, 'folder', 'Bad folder.');
-  if (!EMAIL_RE.test(email)) return fail(400, 'email', 'Add the maker’s e-mail address.');
+  if (email && !EMAIL_RE.test(email)) return fail(400, 'email', 'Check the maker’s e-mail address.');
   if (!maker) return fail(400, 'maker', 'Add the maker’s name.');
-  const lang = toLang(b.lang || 'et'), website = cleanSite(b.website || ''), co = h.companyKey(email);
+  const lang = toLang(b.lang || 'et'), website = cleanSite(b.website || ''), co = email ? h.companyKey(email) : website.split('/')[0].replace(/^www\./, '');
+  if (!co) return fail(400, 'email', 'Add the maker’s e-mail address or website.');
   const houses = (Array.isArray(b.houses) ? b.houses : []).slice(0, 30);
   if (!houses.length) return fail(400, 'houses', 'Pick at least one house.');
   const B36 = 'abcdefghijklmnopqrstuvwxyz0123456789', rnd = (n) => [...crypto.getRandomValues(new Uint8Array(n))].map(x => B36[x % 36]).join('');
