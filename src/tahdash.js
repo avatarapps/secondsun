@@ -165,7 +165,10 @@ var f=document.createElement('iframe');f.src='${SITE}/m/${slug}/';f.title='Our h
 f.allow='xr-spatial-tracking; fullscreen; clipboard-write';f.style.cssText='width:100%;height:85vh;min-height:560px;border:0;display:block';
 var p=document.createElement('p');p.style.cssText='margin:6px 0 0;font:12px/1.4 sans-serif;text-align:right';
 var a=document.createElement('a');a.href='${SITE}/?ref=${slug}';a.target='_blank';a.rel='noopener';a.textContent='Made with Try a House';p.appendChild(a);
-w.appendChild(f);w.appendChild(p);s.parentNode.insertBefore(w,s.nextSibling);})();`;
+w.appendChild(f);w.appendChild(p);s.parentNode.insertBefore(w,s.nextSibling);
+if(!window.__tahEv){window.__tahEv=1;window.addEventListener('message',function(e){if(e.origin!=='${SITE}'||!e.data||e.data.type!=='tah-ev')return;var d=e.data,x={event:d.event,house:d.house},q={house:d.house};
+if(d.value!=null){x.value=q.value=d.value;x.currency=q.currency=d.currency;}(window.dataLayer=window.dataLayer||[]).push(x);
+if(typeof window.fbq==='function'){if(d.event==='tah_inquiry_sent')window.fbq('track','Lead',q);else window.fbq('trackCustom',d.event,q);}});}})();`;
 }
 
 // ---- numbers ---------------------------------------------------------------------------------------------------------------------
