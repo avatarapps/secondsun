@@ -164,7 +164,7 @@ async function houseRows(env, d, co, plan, had) {
   const now = Date.now(), out = [];
   for (const r of results) {
     const res = (await env.TAHKV.get(`job/${r.id}/out/result.json`, 'json')) || {};
-    const area = (res.checks && res.checks.area && res.checks.area.model_gross) || r.gross || null;
+    const a = (res.checks && res.checks.area) || {}, area = a.drawing_gross || a.model_gross || r.gross || null;
     let state, label;
     if (r.status === 'published') {
       if (r.paid) { state = 'live'; label = 'Live'; }

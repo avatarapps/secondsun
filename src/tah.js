@@ -182,7 +182,7 @@ async function handleMaker(env, slug) {
     if (res.brand) brand = res.brand;
     maker = r.maker || maker;
     const usdz = res.model_usdz && await clipOn(env) ? `https://tryahouse.com/api/tah/model/${r.id}.usdz` : undefined;   // result.json says the USDZ came
-    houses.push({ id: r.id, house: r.house, slug: k, area: (res.checks && res.checks.area && res.checks.area.model_gross) || r.gross || null, model: `/api/tah/model/${r.id}.glb`, usdz, opts: choicesFor(opts, r.opts) });
+    houses.push({ id: r.id, house: r.house, slug: k, area: areaOf(res, r.gross), model: `/api/tah/model/${r.id}.glb`, usdz, opts: choicesFor(opts, r.opts) });
   }
   brand = brandWith(brand, opts);
   const o = opts && opts.own ? { own: opts.own } : undefined;   // the maker's own colours: one palette for all their houses
@@ -198,6 +198,8 @@ const FREE_MAIL = new Set(('gmail.com googlemail.com outlook.com hotmail.com hot
   'yahoo.com yahoo.co.uk ymail.com aol.com proton.me protonmail.com pm.me gmx.com gmx.de gmx.net web.de mail.com zoho.com ' +
   'yandex.ru yandex.com mail.ru inbox.lv hot.ee mail.ee online.ee neti.ee suomi24.fi luukku.com kolumbus.fi fastmail.com hey.com').split(' '));
 const companyKey = (email) => { const e = String(email || '').trim().toLowerCase(), dom = e.split('@')[1] || ''; return FREE_MAIL.has(dom) ? e : dom; };
+// the house's area: the maker's own number (drawings or website, e.g. Fridhem 113) before the model's (Eva 17.12)
+export const areaOf = (res, gross) => { const a = (res && res.checks && res.checks.area) || {}; return a.drawing_gross || a.model_gross || gross || null; };
 const houseKey = (h) => String(h || '').toLowerCase().replace(/\s+/g, '');
 const HOLDS_FREE = "('queued','working','ready','review','published')";
 // a paying company: its plan (houses) — the one-free-house rule does not apply, published houses go live up to the plan
@@ -521,8 +523,9 @@ async function handleHouse(request, env, id) {
   }
   // one link, one page: everyone who has it sees the same preview (bar, note, where inquiries go)
   const { res, status, plan } = await houseState(env, d, row, id);
-  const area = (res.checks && res.checks.area && res.checks.area.model_gross) || row.gross || null;
+  const area = areaOf(res, row.gross);
   const out = { ok: true, id, house: row.house, maker: row.maker, status, area };
+  if (res.made_from_website === true) out.web = true;   // "We built X from the drawings on your website"
   // languages: the maker's (buyers can switch between them); a prospect speaks the language it was made in
   await prospectCols(env);
   out.langs = row.prospect && row.lang ? [langOk(row.lang)] : await makerLangs(env, helpers(null), row.co || companyKey(row.email));
