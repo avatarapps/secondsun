@@ -256,8 +256,17 @@ export async function adminSite(request, env, ctx, k, what, id, markProspect, h)
   if (what === 'prospect-email' && request.method === 'POST') return adminProspectEmail(env, k, await request.json().catch(() => ({})));
   if (what === 'site-prospect' && request.method === 'POST') {
     const b = await request.json().catch(() => ({}));
-    const scan = await d.prepare('SELECT * FROM tah_scan WHERE id=?').bind(clean(b.scan, 12)).first();
-    const x = scan && JSON.parse(scan.houses || '[]').find(z => z.key === clean(b.key, 80));
+    let scan = await d.prepare('SELECT * FROM tah_scan WHERE id=?').bind(clean(b.scan, 12)).first();
+    let x = scan && JSON.parse(scan.houses || '[]').find(z => z.key === clean(b.key, 80));
+    // or straight from one house's page (Eva gives the URL and the name): no scan
+    if (!scan && b.url && clean(b.house, 120)) {
+      let u; try { u = new URL(String(b.url)); } catch { return fail(400, 'url', 'Check the address.'); }
+      if (u.protocol !== 'https:' && u.protocol !== 'http:') return fail(400, 'url', 'Check the address.');
+      const dom = u.hostname.replace(/^www\./, '');
+      const key = clean(b.house, 120).normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 80) || 'house';
+      scan = { maker: clean(b.maker, 120) || dom, lang: LANGS_OK.includes(b.lang) ? b.lang : 'en', site: dom, co: 'site:' + dom };
+      x = { key, name: clean(b.house, 120), url: u.href };
+    }
     if (!x) return fail(404, 'not_found', 'No such house in this scan.');
     const jid = k.newId(), okey = k.newKey(), now = Date.now(), maker = clean(b.maker, 120) || scan.maker, lang = LANGS_OK.includes(b.lang) ? b.lang : scan.lang;
     const job = { maker, house: x.name, files: [], website: scan.site.split('/')[0], find_from: x.url || 'https://' + scan.site, site_house: x.key };
