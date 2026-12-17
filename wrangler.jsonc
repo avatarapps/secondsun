@@ -31,8 +31,8 @@
     "TAH_INDEX": "on",
     // Kodulehe skann (/start ilma joonisteta → leitud majade nimekiri). Torustik valmis 16.12 (homeview-ios 5f0e91b).
     "TAH_SCAN": "on",
-    "TAH_DAY_BUILDS": "30",
-    "PIPEDRIVE_CLIENT_ID": "77b6dcf4b81d7ca9",   // public; the secret PIPEDRIVE_CLIENT_SECRET Eva sets (tahlink.js)   // builds without the token per day; the rest wait for the next day (Eva 17.12)
+    "TAH_DAY_BUILDS": "30",   // builds without the token per day; the rest wait for the next day (Eva 17.12)
+    "PIPEDRIVE_CLIENT_ID": "77b6dcf4b81d7ca9",   // public; the secret PIPEDRIVE_CLIENT_SECRET Eva sets (tahlink.js)
     // Cloudflare Access (rakendus „Try a House admin“: tryahouse.com/admin ja /api/tah/admin); src/tah.js kontrollib JWT-d.
     "ACCESS_TEAM": "secondsun",
     // Tootja kirjad üleslaadimisel ja avaldamisel (src/tah.js, mailMaker): "on" / muu = väljas.
