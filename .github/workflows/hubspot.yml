@@ -1,0 +1,26 @@
+name: hubspot-app
+# uploads hubspot/ (the HubSpot app project) when it changes, or by hand
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['hubspot/**', '.github/workflows/hubspot.yml']
+jobs:
+  upload:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: hubspot
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - run: npm i -g @hubspot/cli@latest
+      - run: |
+          if [ -z "$HUBSPOT_PERSONAL_ACCESS_KEY" ]; then echo "HUBSPOT_PERSONAL_ACCESS_KEY is not set yet"; exit 0; fi
+          hs project upload --use-env --force
+        env:
+          HUBSPOT_ACCOUNT_ID: '150016090'   # Eva's HubSpot developer account (not a secret)
+          HUBSPOT_PERSONAL_ACCESS_KEY: ${{ secrets.HUBSPOT_PERSONAL_ACCESS_KEY }}

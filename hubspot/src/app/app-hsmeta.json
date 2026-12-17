@@ -1,0 +1,23 @@
+{
+  "uid": "try_a_house",
+  "type": "app",
+  "config": {
+    "name": "Try a House",
+    "description": "Inquiries from Try a House (3D and AR house configurator) arrive in HubSpot as contacts and deals.",
+    "distribution": "marketplace",
+    "auth": {
+      "type": "oauth",
+      "redirectUrls": ["https://tryahouse.com/api/tah/crm/hubspot/callback"],
+      "requiredScopes": ["oauth", "crm.objects.contacts.read", "crm.objects.contacts.write", "crm.objects.deals.read", "crm.objects.deals.write"],
+      "optionalScopes": [],
+      "conditionallyRequiredScopes": []
+    },
+    "permittedUrls": { "fetch": [], "iframe": [], "img": [] },
+    "support": {
+      "supportEmail": "hello@tryahouse.com",
+      "documentationUrl": "https://tryahouse.com/",
+      "supportUrl": "https://tryahouse.com/",
+      "supportPhone": ""
+    }
+  }
+}
