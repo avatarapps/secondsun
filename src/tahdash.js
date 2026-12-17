@@ -18,6 +18,7 @@
 // is the company and everyone else is added. Table tah_team keeps who joined how, and who was removed.
 import { dashSite, dashSiteAction } from './tahsite.js';
 import { propTables, dashProp, cleanInq, view as propView } from './tahprop.js';
+import { crmState, crmConnect, crmOff } from './tahlink.js';
 import { mail, LANGS } from './tahmail.js';
 import { makerLangs, setMakerLangs, prospectCols } from './tahprosp.js';
 import { PLANS, snippet, iframeSnippet } from './tahpay.js';
@@ -283,11 +284,15 @@ export async function handleDash(request, env, ctx, h, who, parts) {
       const { results } = await d.prepare('SELECT p.*, j.house FROM tah_prop p LEFT JOIN tah_jobs j ON j.id=p.job WHERE p.co=? ORDER BY p.updated DESC LIMIT 200').bind(co).all();
       out.props = results.map(propView);
       out.inqSet = ((await optsOf(env, co)) || {}).inq || null;
+      out.crm = await crmState(env, co);
     } catch (e) { console.error('tah dash props', e && e.message); }
     return json(out);
   }
   // offers (tahprop.js)
   if (/^prop/.test(what || '')) { const r = await dashProp(request, env, ctx, h, d, who, what, a, body, pricingOf, optsOf); if (r) return r; }
+  // HubSpot / Pipedrive (tahlink.js)
+  if (what === 'crm-connect' && request.method === 'POST') { const b = await body(); return crmConnect(env, co, String(b.p || '')); }
+  if (what === 'crm-off' && request.method === 'POST') { const b = await body(); return crmOff(env, co, String(b.p || '')); }
   // inquiries: more addresses, a webhook
   if (what === 'inq-settings' && request.method === 'POST') {
     await h.makerOf(env, co);

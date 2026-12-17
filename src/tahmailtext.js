@@ -163,6 +163,12 @@ export const MAIL_T = {
    "head": "One click to *start*",
    "body": "Click the button and we start building {house} in 3D. It’s usually ready within minutes, at most a few hours.",
    "button": "Start building"
+  },
+  "crmBroken": {
+   "subject": "{crm} is no longer connected",
+   "head": "*{crm}* got disconnected",
+   "body": "New inquiries no longer reach {crm}. They still come to your e-mail and your dashboard. Reconnect it in a minute:",
+   "button": "Reconnect"
   }
  },
  "et": {
@@ -328,6 +334,12 @@ export const MAIL_T = {
    "head": "Üks klõps ja *alustame*",
    "body": "Vajuta nuppu ja hakkame {house} 3D-s ehitama. Tavaliselt valmib see mõne minutiga, hiljemalt paari tunniga.",
    "button": "Alusta ehitamist"
+  },
+  "crmBroken": {
+   "subject": "{crm} ühendus katkes",
+   "head": "*{crm}* ühendus katkes",
+   "body": "Uued päringud ei jõua enam {crm}-i. Need tulevad endiselt sinu e-postile ja töölauale. Ühenda uuesti, see võtab minuti:",
+   "button": "Ühenda uuesti"
   }
  },
  "fi": {
@@ -493,6 +505,12 @@ export const MAIL_T = {
    "head": "Yksi klikkaus ja *aloitamme*",
    "body": "Paina painiketta, niin aloitamme talon {house} rakentamisen 3D:nä. Yleensä se on valmis muutamassa minuutissa, viimeistään parissa tunnissa.",
    "button": "Aloita rakentaminen"
+  },
+  "crmBroken": {
+   "subject": "{crm}-yhteys katkesi",
+   "head": "*{crm}*-yhteys katkesi",
+   "body": "Uudet tarjouspyynnöt eivät enää siirry palveluun {crm}. Ne tulevat edelleen sähköpostiisi ja hallintapaneeliin. Yhdistä uudelleen, se vie minuutin:",
+   "button": "Yhdistä uudelleen"
   }
  },
  "sv": {
@@ -658,6 +676,12 @@ export const MAIL_T = {
    "head": "Ett klick så *börjar vi*",
    "body": "Klicka på knappen så börjar vi bygga {house} i 3D. Oftast är det klart inom några minuter, som mest några timmar.",
    "button": "Börja bygga"
+  },
+  "crmBroken": {
+   "subject": "{crm} är inte längre anslutet",
+   "head": "*{crm}* har kopplats från",
+   "body": "Nya förfrågningar når inte längre {crm}. De kommer fortfarande till din e-post och din panel. Anslut igen, det tar en minut:",
+   "button": "Anslut igen"
   }
  },
  "no": {
@@ -823,6 +847,12 @@ export const MAIL_T = {
    "head": "Ett klikk, så *starter vi*",
    "body": "Klikk på knappen, så begynner vi å bygge {house} i 3D. Vanligvis er det klart i løpet av noen minutter, maks noen timer.",
    "button": "Start byggingen"
+  },
+  "crmBroken": {
+   "subject": "{crm} er ikke lenger tilkoblet",
+   "head": "*{crm}* er koblet fra",
+   "body": "Nye forespørsler kommer ikke lenger inn i {crm}. De kommer fortsatt til e-posten din og kontrollpanelet. Koble til igjen, det tar et minutt:",
+   "button": "Koble til igjen"
   }
  },
  "de": {
@@ -988,6 +1018,12 @@ export const MAIL_T = {
    "head": "Ein Klick und *es geht los*",
    "body": "Klicken Sie auf den Button, dann beginnen wir mit dem Bau von {house} in 3D. Meist ist es in wenigen Minuten fertig, spätestens in ein paar Stunden.",
    "button": "Bau starten"
+  },
+  "crmBroken": {
+   "subject": "{crm} ist nicht mehr verbunden",
+   "head": "*{crm}* wurde getrennt",
+   "body": "Neue Anfragen landen nicht mehr in {crm}. Sie kommen weiterhin per E-Mail und in Ihr Dashboard. Verbinden Sie es neu, das dauert eine Minute:",
+   "button": "Neu verbinden"
   }
  }
 };

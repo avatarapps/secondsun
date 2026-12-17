@@ -20,6 +20,7 @@ import { upsertContact, handleUnsub, handleOpen, hot, pixel, contacts, csv, foll
 import { handleProspect, handleClaim, adminProspects, expireProspects, makerLangs, mailLang, prospectCols, hvClient, importHv, markProspect } from './tahprosp.js';
 import { mail as mailT, makerHtml as makerHtmlL, langOk, t as tMail } from './tahmail.js';
 import { propTables, publicProp, afterInquiry } from './tahprop.js';
+import { crmCallback, handlePlot } from './tahlink.js';
 import { siteTables, uploadScan, scanDone, handleScan, weeklyRescan, adminSite, LANGS_OK } from './tahsite.js';
 import { coOf, handleDash, adminOverview, adminRequests, adminRequestDone, adminRequestImg, optsOf, brandWith, choicesFor, pricesFor, pricingOf, saveInquiry, seenOn, embedJs } from './tahdash.js';
 export { seenOn, embedJs };
@@ -725,16 +726,18 @@ async function handleInquiry(request, env, ctx, id, buildMime) {
     await env.MAKER_EMAIL.send({ from: { email: MAKER_FROM, name: 'Try a House' }, to: row.email, ...(email ? { replyTo: email } : {}),
       subject: I('subject', { house: row.house }) + (name ? ' – ' + name : ''), text, ...(attachments.length ? { attachments } : {}) });
   } catch (e) { console.error('tah inquiry', e && (e.code || e.message)); return fail(502, 'send', 'Could not send. Please try again.'); }
+  let iid = '';
   try {
     await propTables(env);
-    await saveInquiry(env, row, { name, email, phone, rows: Array.isArray(meta.summary) ? meta.summary.slice(0, 40).map(r => r && r[2] ? [line(r[0], 60), line(r[1]), line(r[2], 60)] : [line(r && r[0], 60), line(r && r[1])]) : [],
+    iid = await saveInquiry(env, row, { name, email, phone, rows: Array.isArray(meta.summary) ? meta.summary.slice(0, 40).map(r => r && r[2] ? [line(r[0], 60), line(r[1]), line(r[2], 60)] : [line(r && r[0], 60), line(r && r[1])]) : [],
       plot: line(meta.plot, 300), stage: line(meta.stage, 60), timing: line(meta.timing, 60), info: clean(meta.info, 4000),
       link: /^https:\/\/[\w.-]+\.[a-z]{2,}\//.test(meta.link || '') ? clean(meta.link, 500) : '', lang: langOk(meta.lang) }, kept);
   } catch (e) { console.error('tah inquiry save', e && e.message); }
   // the buyer's copy, the maker's other addresses and their webhook (Eva 17.12)
   try {
     const opts = await optsOf(env, row.co), res0 = (await env.TAHKV.get(`job/${id}/out/result.json`, 'json')) || {}, br = brandWith(res0.brand, opts);
-    await afterInquiry(env, ctx, opts, { maker: (br && br.name) || row.maker, makerEmail: row.email, house: row.house, lang: langOk(meta.lang), name, email, phone,
+    await afterInquiry(env, ctx, opts, { co: row.co, iid, value: Number(meta.value) > 0 ? Math.round(Number(meta.value)) : null, currency: /^[A-Z]{3}$/.test(meta.currency || '') ? meta.currency : '',
+      maker: (br && br.name) || row.maker, makerEmail: row.email, house: row.house, lang: langOk(meta.lang), name, email, phone,
       plot: line(meta.plot, 300), stage: line(meta.stage, 60), timing: line(meta.timing, 60), info: clean(meta.info, 4000), photos: kept.length,
       link: /^https:\/\/[\w.-]+\.[a-z]{2,}\//.test(meta.link || '') ? clean(meta.link, 500) : `https://tryahouse.com/h/${id}`,
       rows: Array.isArray(meta.summary) ? meta.summary.slice(0, 40).map(r => [line(r && r[0], 60), line(r && r[1]), line(r && r[2], 60)]) : [],
@@ -1038,6 +1041,8 @@ export async function handleTah(request, env, ctx, url, buildMime) {
       case 'claim': return await handleClaim(request, env, ctx, h, p[1] || '');
       case 'scan': return await handleScan(request, env, ctx, siteKit(buildMime), p.slice(1));
       case 'confirm': return await handleConfirm(env, p[1] || '', request, buildMime);
+      case 'crm': return p[2] === 'callback' && ['hubspot', 'pipedrive'].includes(p[1]) ? await crmCallback(env, p[1], request) : fail(404, 'not_found', 'Not found.');
+      case 'plot': return await handlePlot(env, p[1], p[2], request);
       case 'prop': return await publicProp(request, env, ctx, h, p[1], p[2], pricingOf, optsOf, brandWith, (e, sub, txt) => mailEva(e, buildMime, sub, txt));
     }
   } catch (e) {

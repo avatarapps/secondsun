@@ -8,6 +8,7 @@
 // Inquiries: the buyer gets a copy (choices, prices, a link to their house); the maker can send them to more addresses
 // and to a webhook (POST JSON, header x-tryahouse-secret).
 import { mail, langOk } from './tahmail.js';
+import { crmInquiry, crmWon } from './tahlink.js';
 
 const DAY = 864e5;
 const SITE = 'https://tryahouse.com';
@@ -121,6 +122,7 @@ export async function publicProp(request, env, ctx, h, id, what, pricingOf, opts
       await d.prepare("UPDATE tah_prop SET status='accepted', accepted=? WHERE id=?").bind(Date.now(), id).run();
       const total = money(totalOf(p), pr.cur, p.lang);
       ctx.waitUntil(notifyMaker(env, d, p, job, 'offerYes', { buyer: p.name || p.email, house: job.house, total }));
+      ctx.waitUntil(crmWon(env, p.co, { inq: p.inq, name: p.name, email: p.email, house: job.house, link: `${SITE}/p/${id}`, value: totalOf(p) || null, currency: pr.cur }, (co, x, name) => crmBroken(env, p.by, name)).catch(e => console.error('tah crm won', e && e.message)));
       ctx.waitUntil(hook(env, opts, { event: 'offer.accepted', offer: `${SITE}/p/${id}`, house: job.house, buyer: { name: p.name, email: p.email }, total: totalOf(p), currency: pr.cur, ts: Date.now() }));
       ctx.waitUntil(mailEva(env, `Try a House: PAKKUMINE AKTSEPTEERITUD – ${maker}, ${job.house}`, `${maker} pakkumine (${total}) võeti vastu.\n${SITE}/p/${id}`));
     }
@@ -143,6 +145,14 @@ async function notifyMaker(env, d, p, job, kind, v) {
   catch (e) { console.error('tah offer notify', e && (e.code || e.message)); }
 }
 
+// one e-mail to the maker when their CRM link breaks (the dashboard shows it in red too)
+async function crmBroken(env, to, name) {
+  if (!env.MAKER_EMAIL || !EMAIL_RE.test(to || '')) return;
+  const t = await env.HVLOG.prepare('SELECT lang FROM tah_team WHERE email=?').bind(to).first().catch(() => null);
+  const m = mail((t && t.lang) || 'en', 'crmBroken', { crm: name, href: `${SITE}/account/#inquiries` });
+  await env.MAKER_EMAIL.send({ from: { email: MAKER_FROM, name: 'Try a House' }, to, subject: m.subject, text: m.text, html: m.html }).catch(e => console.error('tah crm mail', e && (e.code || e.message)));
+}
+
 // ---- inquiries: the buyer's copy, more addresses, the webhook --------------------------------------------------------------
 export async function afterInquiry(env, ctx, opts, q) {
   const tasks = [];
@@ -161,6 +171,8 @@ export async function afterInquiry(env, ctx, opts, q) {
     tasks.push(env.MAKER_EMAIL.send({ from: { email: MAKER_FROM, name: 'Try a House' }, to, ...(EMAIL_RE.test(q.email || '') ? { replyTo: q.email } : {}),
       subject: q.subject, text: q.text, ...(q.attachments && q.attachments.length ? { attachments: q.attachments } : {}) }).catch(e => console.error('tah cc', e && (e.code || e.message))));
   }
+  // HubSpot / Pipedrive, when the maker has connected them
+  if (q.co) tasks.push(crmInquiry(env, q.co, q, (co, p, name) => crmBroken(env, q.makerEmail, name)).catch(e => console.error('tah crm inq', e && e.message)));
   tasks.push(hook(env, opts, { event: 'inquiry', house: q.house, link: q.link, buyer: { name: q.name, email: q.email, phone: q.phone },
     plot: q.plot, stage: q.stage, timing: q.timing, message: q.info, choices: q.rows.map(r => ({ label: r[0], value: r[1], price: r[2] || null })), photos: q.photos, ts: Date.now() }));
   ctx.waitUntil(Promise.all(tasks));
