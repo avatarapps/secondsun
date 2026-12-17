@@ -332,6 +332,7 @@ async function humanOk(env, token, request) {
     const f = new FormData(); f.append('secret', env.TURNSTILE_SECRET); f.append('response', String(token)); f.append('remoteip', request.headers.get('cf-connecting-ip') || '');
     const r = await fetch('https://challenges.cloudflare.com/turnstile/v0/siteverify', { method: 'POST', body: f }).then(r => r.json());
     if (!(r && r.success)) { console.error('tah turnstile', JSON.stringify(r && r['error-codes'])); humanOk.last = (r && r['error-codes']) || []; }
+    if (humanOk.last && humanOk.last.some(c => /secret/.test(c))) return true;   // our own setup is wrong: never stop real makers for that
     return !!(r && r.success);
   } catch (e) { console.error('tah turnstile', e && e.message); return true; }   // their outage must not stop real makers
 }
