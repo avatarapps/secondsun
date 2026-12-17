@@ -454,13 +454,13 @@ export const MAIL_T = {
   },
   "copy": {
    "subject": "Tarjouspyyntösi: {house} – {maker}",
-   "head": "Sinun *{house}*",
+   "head": "Talosi: *{house}*",
    "body": "{maker} on saanut tarjouspyyntösi ja on sinuun yhteydessä. Valintasi:",
    "button": "Avaa talosi"
   },
   "offer": {
-   "subject": "{maker}: tarjouksesi – {house}",
-   "head": "Tarjouksesi: *{house}*",
+   "subject": "{maker}: tarjous sinulle – {house}",
+   "head": "Tarjous sinulle: *{house}*",
    "body": "{maker} on tehnyt sinulle tarjouksen: talo 3D:nä, omalla tontillasi ja hinnan kera.",
    "button": "Katso tarjous"
   },
@@ -632,7 +632,7 @@ export const MAIL_T = {
   "offerYes": {
    "subject": "{buyer} accepterade din offert: {house}",
    "head": "Offerten är *accepterad*",
-   "body": "{buyer} accepterade din offert ({house}, {total}). Hör av dig så kommer ni överens om nästa steg.",
+   "body": "{buyer} accepterade din offert ({house}, {total}). Hör av dig för att komma överens om nästa steg.",
    "button": "Öppna offerter"
   }
  },
@@ -950,7 +950,7 @@ export const MAIL_T = {
   "offerYes": {
    "subject": "{buyer} hat Ihr Angebot angenommen: {house}",
    "head": "Angebot *angenommen*",
-   "body": "{buyer} hat Ihr Angebot ({house}, {total}) angenommen. Melden Sie sich, um die nächsten Schritte abzustimmen.",
+   "body": "{buyer} hat Ihr Angebot ({house}, {total}) angenommen. Melden Sie sich bei {buyer}, um die nächsten Schritte abzustimmen.",
    "button": "Angebote öffnen"
   }
  }
