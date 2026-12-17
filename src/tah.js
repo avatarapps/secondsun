@@ -326,6 +326,7 @@ async function logCost(env, model, u) {
 }
 // Cloudflare Turnstile (invisible): on once Eva has set TURNSTILE_SECRET; the token comes as cf-turnstile-response
 async function humanOk(env, token, request) {
+  humanOk.last = [];
   if (!env.TURNSTILE_SECRET) return true;
   if (!token) return false;
   try {
