@@ -146,7 +146,7 @@ async function notifyMaker(env, d, p, job, kind, v) {
 }
 
 // one e-mail to the maker when their CRM link breaks (the dashboard shows it in red too)
-async function crmBroken(env, to, name) {
+export async function crmBroken(env, to, name) {
   if (!env.MAKER_EMAIL || !EMAIL_RE.test(to || '')) return;
   const t = await env.HVLOG.prepare('SELECT lang FROM tah_team WHERE email=?').bind(to).first().catch(() => null);
   const m = mail((t && t.lang) || 'en', 'crmBroken', { crm: name, href: `${SITE}/account/#inquiries` });

@@ -19,7 +19,7 @@ import { handleCheckout, handleStripeHook, handleLogin, handleSession, handleAcc
 import { upsertContact, handleUnsub, handleOpen, hot, pixel, contacts, csv, followUps, contactTable, followList } from './tahcrm.js';
 import { handleProspect, handleClaim, adminProspects, expireProspects, makerLangs, mailLang, prospectCols, hvClient, importHv, markProspect } from './tahprosp.js';
 import { mail as mailT, makerHtml as makerHtmlL, langOk, t as tMail } from './tahmail.js';
-import { propTables, publicProp, afterInquiry } from './tahprop.js';
+import { propTables, publicProp, afterInquiry, crmBroken } from './tahprop.js';
 import { crmCallback, handlePlot, crmInquiry, crmWon, crmState } from './tahlink.js';
 import { siteTables, uploadScan, scanDone, handleScan, weeklyRescan, adminSite, LANGS_OK } from './tahsite.js';
 import { coOf, handleDash, adminOverview, adminRequests, adminRequestDone, adminRequestImg, optsOf, brandWith, choicesFor, pricesFor, pricingOf, saveInquiry, seenOn, embedJs } from './tahdash.js';
@@ -891,10 +891,19 @@ async function handleAdmin(request, env, ctx, parts, buildMime) {
     const q = { co, iid, house: 'Test house', name: 'Test Buyer', email: 'test.buyer+' + iid + '@example.com', phone: '+372 5555 0000', value: 125000, currency: 'EUR',
       rows: [['House', 'Test house', '€110,000'], ['Facade', 'Wood, grey', '+€8,000'], ['Solar panels', 'Yes', '+€7,000']], plot: 'Tallinn', stage: 'Plot bought', timing: 'This year',
       info: 'Made by Try a House admin to test the CRM link.', photos: 0, link: 'https://tryahouse.com/' };
-    const mails = []; await crmInquiry(env, co, q, (c, p, name) => { mails.push(name); });
-    if (b.won) await crmWon(env, co, { inq: iid, name: q.name, email: q.email, house: q.house, link: 'https://tryahouse.com/', value: 120000, currency: 'EUR' }, (c, p, name) => { mails.push(name); });
+    const owner = await d.prepare('SELECT lower(email) email FROM tah_jobs WHERE co=? ORDER BY ts LIMIT 1').bind(co).first();
+    const mails = [], note = async (c, p, name) => { mails.push(name); if (owner) await crmBroken(env, owner.email, name); };   // the real e-mail to the maker
+    await crmInquiry(env, co, q, note);
+    if (b.won) await crmWon(env, co, { inq: iid, name: q.name, email: q.email, house: q.house, link: 'https://tryahouse.com/', value: 120000, currency: 'EUR' }, note);
     const deals = {}; for (const p of ['hubspot', 'pipedrive']) deals[p] = await env.TAHKV.get(`crmdeal/${iid}/${p}`);
     return json({ ok: true, iid, deals, broken: mails, crm: await crmState(env, co) });
+  }
+  // Eva's test of a lost CRM link: the stored token stops working (the maker then reconnects)
+  if (what === 'crm-break' && request.method === 'POST') {
+    const b = await request.json().catch(() => ({})), k = `crm/${String(b.co || '').toLowerCase()}/${b.p === 'hubspot' ? 'hubspot' : 'pipedrive'}`;
+    const t = await env.TAHKV.get(k, 'json'); if (!t) return fail(404, 'not_found', 'Not connected.');
+    Object.assign(t, { access: 'broken-test', refresh: 'broken-test', exp: 0 }); await env.TAHKV.put(k, JSON.stringify(t));
+    return json({ ok: true });
   }
   if (what === 'usage') {   // builds today / this month and what the AI reader cost (Eva 17.12)
     const g = (k) => env.TAHKV.get(k).then(v => Number(v || 0));
