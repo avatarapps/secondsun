@@ -405,8 +405,8 @@ async function handleTryAHouse(request, env, ctx, url) {
   const isFile = (path.split('/').pop() || '').includes('.');
   const upstream = await fromPages('/tryahouse' + path + (path === url.pathname ? url.search : ''));
   const out = new Response(upstream.body, upstream);
-  // search engines: only the homepage and the legal pages in every language, and only once Eva switches it on (TAH_INDEX = "on")
-  const indexable = env.TAH_INDEX === 'on' && (/^\/((et|fi|sv|no|de)\/)?((terms|privacy|refunds)\/)?$/.test(url.pathname) || url.pathname === '/sitemap.xml');
+  // search engines: only the homepage, the comparison and the legal pages in every language, and only once Eva switches it on (TAH_INDEX = "on")
+  const indexable = env.TAH_INDEX === 'on' && (/^\/((et|fi|sv|no|de)\/)?((terms|privacy|refunds|compare)\/)?$/.test(url.pathname) || url.pathname === '/sitemap.xml');
   if (!indexable) out.headers.set('x-robots-tag', 'noindex, nofollow');
   const code = !isFile || /\.(html|js|css|json)$/i.test(url.pathname);
   out.headers.set('cache-control', code ? 'public, max-age=60' : 'public, max-age=3600');
