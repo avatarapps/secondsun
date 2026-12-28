@@ -28,6 +28,8 @@ let done = false;
 export async function siteTables(env) {
   if (done) return;
   await env.HVLOG.exec('CREATE TABLE IF NOT EXISTS tah_scan (id TEXT PRIMARY KEY, ts INTEGER, updated INTEGER, co TEXT, email TEXT, maker TEXT, site TEXT, status TEXT, houses TEXT, okey TEXT, lang TEXT, ip TEXT, src TEXT, kind TEXT, fresh TEXT, fresh_seen INTEGER)');
+  // tryahouse.com/check (kind 'check'): the grade, the check itself, the house picked and the house built from it
+  for (const c of ['grade INTEGER', 'chk TEXT', 'best TEXT', 'house TEXT']) { try { await env.HVLOG.exec(`ALTER TABLE tah_scan ADD COLUMN ${c}`); } catch {} }
   done = true;
 }
 
@@ -86,12 +88,66 @@ export async function uploadScan(request, env, ctx, k, { maker, email, site, lan
   return json({ ok: true, scan: s.id, o: s.okey });
 }
 
+// ---- tryahouse.com/check (Eva 28.12): grade the website, then build its best house free --------------------------------------
+// job.json {"site_check": "<URL>", "maker": "<domain>"} → result {"status": "done", "route": "check", "check": {blocked, why, final_url,
+// signals: {three_d, ar, tour, price, inquiry, mobile, drawings, vendor}, grade, house_pages, config_page}, houses, best}
+// The check itself costs nothing; the house goes through the usual free-house rule (build → gateStart: day limit, free mailbox confirms).
+export async function startCheck(request, env, ctx, k, { email, site, lang, src }) {
+  await siteTables(env);
+  const d = await k.db(env), ip = await k.ipKey(request), since = Date.now() - DAY;
+  const [mine, all] = await Promise.all([
+    d.prepare('SELECT COUNT(*) n FROM tah_scan WHERE ip=? AND ts>?').bind(ip, since).first(),
+    d.prepare("SELECT COUNT(*) n FROM tah_scan WHERE ts>? AND kind IN ('first','check')").bind(since).first(),
+  ]);
+  if (mine.n >= SCAN_IP_DAY || all.n >= SCAN_ALL_DAY) return fail(429, 'busy', 'busy');
+  const co = k.companyKey(email), domain = site.split('/')[0].replace(/^www\./, ''), now = Date.now();
+  await k.upsertContact(env, { email, company: domain, website: site.split('/')[0], src: src || 'check', co });
+  if (LANGS_OK.includes(lang)) {
+    const m = await k.makerOf(env, co), cur = await d.prepare('SELECT langs FROM tah_maker WHERE co=?').bind(m.co).first();
+    if (!cur || !cur.langs) await d.prepare('UPDATE tah_maker SET langs=? WHERE co=?').bind(JSON.stringify([lang]), m.co).run();
+  }
+  const id = k.newId(), okey = k.newKey();
+  await env.TAHKV.put(`job/${id}/in/job.json`, JSON.stringify({ site_check: 'https://' + site, maker: domain, files: [] }, null, 1));
+  await d.prepare('INSERT INTO tah_scan (id, ts, updated, co, email, maker, site, status, okey, lang, ip, src, kind) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)')
+    .bind(id, now, now, co, email, domain, site, 'working', okey, LANGS_OK.includes(lang) ? lang : 'en', ip, src || null, 'check').run();
+  const err = await k.dispatch(env, id);
+  if (err) { await d.prepare("UPDATE tah_scan SET status='failed', updated=? WHERE id=?").bind(Date.now(), id).run(); return fail(503, 'start', 'start'); }
+  return json({ ok: true, id, o: okey });
+}
+const SIG = ['three_d', 'ar', 'price', 'inquiry', 'mobile', 'drawings', 'tour'];
+function cleanCheck(c) {
+  c = c && typeof c === 'object' ? c : {};
+  const s = c.signals && typeof c.signals === 'object' ? c.signals : {};
+  const g = Math.round(Number(c.grade));
+  return { blocked: !!c.blocked, why: clean(c.why, 200), grade: g >= 0 && g <= 100 ? g : null,
+    signals: { ...Object.fromEntries(SIG.map(x => [x, s[x] === true])), vendor: clean(s.vendor, 60) || null } };
+}
+async function checkDone(env, ctx, k, d, row, res) {
+  const chk = cleanCheck(res && res.check), houses = sanitize(res && res.houses);
+  const b = res && res.best && typeof res.best === 'object' ? { key: clean(res.best.key, 80), name: clean(res.best.name, 120) } : null;
+  const best = b && houses.find(h => h.key === b.key && h.buildable) ? b : null;
+  const ok = res && res.status === 'done' && chk.grade != null;
+  await d.prepare('UPDATE tah_scan SET status=?, houses=?, updated=?, grade=?, chk=?, best=? WHERE id=?')
+    .bind(ok ? 'done' : 'failed', JSON.stringify(houses), Date.now(), chk.grade, JSON.stringify(chk), best ? JSON.stringify(best) : null, row.id).run();
+  let built = null;
+  if (ok && !chk.blocked && best) {   // the free house from the website, by the usual rules (one free house per company)
+    const r = await build(env, ctx, k, d, { ...row, houses: JSON.stringify(houses) }, [best.key], null);
+    if (r.out && r.out[0]) { built = r.out[0]; await d.prepare('UPDATE tah_scan SET house=? WHERE id=?').bind(built.id, row.id).run(); }
+  }
+  ctx.waitUntil(k.mailEva(env, `Try a House: kodulehe kontroll – ${row.site.split('/')[0]} ${chk.grade != null ? chk.grade + '/100' : '(ebaõnnestus)'}`,
+    `${row.email}: https://${row.site}\n${chk.blocked ? 'Kodulehte ei saanud lugeda' + (chk.why ? ' (' + chk.why + ')' : '') + '.' :
+      `Hinne ${chk.grade}/100: ` + SIG.filter(x => x !== 'tour').map(x => (chk.signals[x] ? '✓ ' : '✗ ') + x).join(', ') + (chk.signals.vendor ? `\nKonfiguraator: ${chk.signals.vendor}` : '')}
+${best ? `Parim maja: ${best.name}${built ? ' – ehitus: https://tryahouse.com/admin/#' + built.id : ' – ei ehitatud (tasuta maja juba kasutatud)'}` : 'Ehitatavat maja ei leitud.'}\n\nAdmin: https://tryahouse.com/admin/#checks`));
+  return json({ ok: true });
+}
+
 // the pipeline's answer to a scan (handleDone, when the id is a scan)
 export async function scanDone(env, ctx, k, id, res) {
   await siteTables(env);
   const d = await k.db(env);
   const row = await d.prepare('SELECT * FROM tah_scan WHERE id=?').bind(id).first();
   if (!row) return null;
+  if (row.kind === 'check') return checkDone(env, ctx, k, d, row, res);
   const houses = sanitize(res && res.houses);
   const status = res && res.status === 'error' && !houses.length ? 'failed' : 'done';
   let fresh = [];
@@ -125,6 +181,12 @@ async function view(env, k, d, row) {
   const { results } = await d.prepare("SELECT id, sk, okey FROM tah_jobs WHERE co=? AND sk IS NOT NULL AND status NOT IN ('gone','replaced')").bind(row.co).all();
   const added = Object.fromEntries(results.map(r => [r.sk, r.id]));
   const { plan, max } = await maxPicks(env, k, d, row.co);
+  if (row.kind === 'check') {
+    let chk = null, best = null; try { chk = JSON.parse(row.chk || 'null'); best = JSON.parse(row.best || 'null'); } catch {}
+    const j = row.house && await d.prepare('SELECT id, house, status, okey FROM tah_jobs WHERE id=?').bind(row.house).first();
+    return { id: row.id, kind: 'check', site: row.site, status: row.status, check: chk, best: best && { name: best.name },
+      house: j ? { id: j.id, name: j.house, ready: j.status === 'published', confirm: j.status === 'confirm', waiting: j.status === 'waiting' } : null };
+  }
   return { id: row.id, site: row.site, status: row.status, ts: row.ts, maker: row.maker, plan, max,
     houses: houses.map(h => ({ key: h.key, name: h.name, image: h.image, area: h.area, buildable: h.buildable, source: h.source, added: added[h.key] || null })) };
 }

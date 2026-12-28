@@ -21,7 +21,7 @@ import { handleProspect, handleClaim, adminProspects, expireProspects, makerLang
 import { mail as mailT, makerHtml as makerHtmlL, langOk, t as tMail } from './tahmail.js';
 import { propTables, publicProp, afterInquiry, crmBroken } from './tahprop.js';
 import { crmCallback, handlePlot, crmInquiry, crmWon, crmState } from './tahlink.js';
-import { siteTables, uploadScan, scanDone, handleScan, weeklyRescan, adminSite, LANGS_OK } from './tahsite.js';
+import { siteTables, uploadScan, scanDone, handleScan, weeklyRescan, adminSite, LANGS_OK, startCheck } from './tahsite.js';
 import { coOf, handleDash, adminOverview, adminRequests, adminRequestDone, adminRequestImg, optsOf, brandWith, choicesFor, pricesFor, pricingOf, saveInquiry, seenOn, embedJs } from './tahdash.js';
 import { logText } from './hvlog.js';
 export { seenOn, embedJs };
@@ -338,6 +338,18 @@ async function humanOk(env, token, request) {
     if (humanOk.last && humanOk.last.some(c => /secret/.test(c))) return true;   // our own setup is wrong: never stop real makers for that
     return !!(r && r.success);
   } catch (e) { console.error('tah turnstile', e && e.message); return true; }   // their outage must not stop real makers
+}
+// tryahouse.com/check (Eva 28.12): POST {url, email, lang, token} → {id, o}; the page then asks GET /api/tah/scan/<id>?o=<o>
+async function handleSiteCheck(request, env, ctx, buildMime) {
+  if (request.method !== 'POST') return fail(405, 'method', 'POST only.');
+  let b; try { b = await request.json(); } catch { return fail(400, 'form', 'form'); }
+  if (clean(b.website, 100)) return json({ ok: true, id: newId(), o: newKey() });   // honeypot
+  const site = cleanSite(b.url), email = clean(b.email, 200).trim(), lang = clean(b.lang, 5);
+  if (!site) return fail(400, 'url', 'url');
+  if (!EMAIL_RE.test(email)) return fail(400, 'email', 'email');
+  if (!(await humanOk(env, b.token, request))) return fail(403, 'human', 'human');
+  const src = REF_RE.test(String(b.ref || '')) ? String(b.ref) : 'check';
+  return startCheck(request, env, ctx, siteKit(buildMime), { email, site, lang, src });
 }
 // ---- the contact form (tryahouse.com/contact/, Eva 28.12): one message to Eva, reply goes to the sender ----
 async function handleContact(request, env, buildMime) {
@@ -969,6 +981,12 @@ async function handleAdmin(request, env, ctx, parts, buildMime) {
   }
   if (what === 'requests') return json(await adminRequests(env, h));
   if (what === 'prospects') return json(await adminProspects(env, h));
+  if (what === 'checks') {   // tryahouse.com/check: url, grade, e-mail, the house built from it (Eva 28.12)
+    await siteTables(env);
+    const { results } = await d.prepare("SELECT s.id, s.ts, s.site, s.email, s.status, s.grade, s.chk, s.best, s.house, s.lang, j.house hname, j.status hstatus FROM tah_scan s LEFT JOIN tah_jobs j ON j.id=s.house WHERE s.kind='check' ORDER BY s.ts DESC LIMIT 300").all();
+    return json({ ok: true, checks: results.map(r => { let c = null, b = null; try { c = JSON.parse(r.chk || 'null'); b = JSON.parse(r.best || 'null'); } catch {}
+      return { id: r.id, ts: r.ts, site: r.site, email: r.email, status: r.status, grade: r.grade, lang: r.lang, blocked: !!(c && c.blocked), signals: c && c.signals, best: b && b.name, house: r.house ? { id: r.house, name: r.hname, status: r.hstatus } : null }; }) });
+  }
   if (what === 'hv-client') return hvClient(env, id || '');
   if (what === 'hv-log') return new Response(await logText(env, new URL(request.url).searchParams.get('days')), { headers: { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store' } });
   if (what === 'import-hv' && request.method === 'POST') return importHv(env, h, await request.json().catch(() => ({})));
@@ -1120,6 +1138,7 @@ export async function handleTah(request, env, ctx, url, buildMime) {
       case 'scan': return await handleScan(request, env, ctx, siteKit(buildMime), p.slice(1));
       case 'confirm': return await handleConfirm(env, p[1] || '', request, buildMime);
       case 'contact': return await handleContact(request, env, buildMime);
+      case 'sitecheck': return await handleSiteCheck(request, env, ctx, buildMime);
       case 'crm': return p[2] === 'callback' && ['hubspot', 'pipedrive'].includes(p[1]) ? await crmCallback(env, p[1], request) : fail(404, 'not_found', 'Not found.');
       case 'plot': return await handlePlot(env, p[1], p[2], request);
       case 'prop': return await publicProp(request, env, ctx, h, p[1], p[2], pricingOf, optsOf, brandWith, (e, sub, txt) => mailEva(e, buildMime, sub, txt));
