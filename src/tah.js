@@ -338,6 +338,28 @@ async function humanOk(env, token, request) {
     return !!(r && r.success);
   } catch (e) { console.error('tah turnstile', e && e.message); return true; }   // their outage must not stop real makers
 }
+// ---- the contact form (tryahouse.com/contact/, Eva 28.12): one message to Eva, reply goes to the sender ----
+async function handleContact(request, env, buildMime) {
+  if (request.method !== 'POST') return fail(405, 'method', 'POST only.');
+  let b; try { b = await request.json(); } catch { return fail(400, 'form', 'Could not read the form.'); }
+  if (clean(b.website, 200)) return json({ ok: true });   // honeypot
+  const line = (v, n) => clean(v, n).replace(/\s+/g, ' ').trim();
+  const name = line(b.name, 120), email = line(b.email, 200), msg = String(b.message == null ? '' : b.message).replace(/\r\n?/g, '\n').replace(/[\u0000-\u0009\u000B-\u001F\u007F]/g, ' ').slice(0, 5000).trim(), lang = line(b.lang, 5) || 'en';
+  if (!EMAIL_RE.test(email)) return fail(400, 'email', 'email');
+  if (msg.length < 2) return fail(400, 'message', 'message');
+  if (!(await humanOk(env, b.token, request))) return fail(403, 'human', 'human');
+  const ip = await ipKey(request), slot = `rl/contact/${ip}/${Math.floor(Date.now() / 36e5)}`;
+  const n = Number(await env.TAHKV.get(slot) || 0);
+  if (n >= 5) return fail(429, 'rate', 'rate');
+  await env.TAHKV.put(slot, String(n + 1), { expirationTtl: 7200 });
+  const subject = 'Try a House kontakt: ' + (name || email);
+  const text = `${msg}\n\n— ${name || '(nimi puudub)'} <${email}>\nKeel: ${lang} · Leht: ${line(b.page, 200)}`;
+  try {
+    if (env.MAKER_EMAIL) await env.MAKER_EMAIL.send({ from: { email: MAKER_FROM, name: 'Try a House' }, to: env.TO_ADDRESS, replyTo: email, subject, text });
+    else if (buildMime) { const raw = buildMime({ from: env.FROM_ADDRESS, fromName: 'Try a House', to: env.TO_ADDRESS, replyTo: email, subject, text, attachments: [] }); await env.EMAIL.send(new EmailMessage(env.FROM_ADDRESS, env.TO_ADDRESS, raw)); }
+  } catch (e) { console.error('tah contact', e && e.message); return fail(502, 'send', 'send'); }
+  return json({ ok: true });
+}
 async function startJob(env, id) {
   const err = await dispatch(env, id);
   const d = await db(env);
@@ -1061,6 +1083,7 @@ export async function handleTah(request, env, ctx, url, buildMime) {
       case 'claim': return await handleClaim(request, env, ctx, h, p[1] || '');
       case 'scan': return await handleScan(request, env, ctx, siteKit(buildMime), p.slice(1));
       case 'confirm': return await handleConfirm(env, p[1] || '', request, buildMime);
+      case 'contact': return await handleContact(request, env, buildMime);
       case 'crm': return p[2] === 'callback' && ['hubspot', 'pipedrive'].includes(p[1]) ? await crmCallback(env, p[1], request) : fail(404, 'not_found', 'Not found.');
       case 'plot': return await handlePlot(env, p[1], p[2], request);
       case 'prop': return await publicProp(request, env, ctx, h, p[1], p[2], pricingOf, optsOf, brandWith, (e, sub, txt) => mailEva(e, buildMime, sub, txt));
