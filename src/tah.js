@@ -878,9 +878,9 @@ async function handleDone(request, env, ctx, id, buildMime) {
   const resText = typeof form.get('result') === 'string' ? form.get('result') : await (form.get('result') || new Blob(['{}'])).text();
   let res; try { res = JSON.parse(resText); } catch { res = { status: 'review', reasons: ['Torustik ei andnud loetavat tulemust.'] }; }
   if (res.status === 'plans') {   // a plans_only run (admin plans-run): only the floor plan pictures; the house, its model and result stay
-    await storePlans(env, id, form);
     // not for buyers until Eva has looked at the pictures (admin Plans: approve / redo), Eva 28.12
-    await env.TAHKV.put(`job/${id}/planoff`, '1'); await env.TAHKV.put(`job/${id}/planreview`, '1');
+    if (form.getAll('plans').some(f => f && typeof f === 'object' && f.size)) { await env.TAHKV.put(`job/${id}/planoff`, '1'); await env.TAHKV.put(`job/${id}/planreview`, '1'); }
+    await storePlans(env, id, form);
     const orig = await env.TAHKV.get(`job/${id}/in/job.orig.json`);
     if (orig) { await env.TAHKV.put(`job/${id}/in/job.json`, orig); await env.TAHKV.delete(`job/${id}/in/job.orig.json`); }
     return json({ ok: true, plans: true });
