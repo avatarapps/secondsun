@@ -873,6 +873,12 @@ async function handleDone(request, env, ctx, id, buildMime) {
   const form = await request.formData();
   const resText = typeof form.get('result') === 'string' ? form.get('result') : await (form.get('result') || new Blob(['{}'])).text();
   let res; try { res = JSON.parse(resText); } catch { res = { status: 'review', reasons: ['Torustik ei andnud loetavat tulemust.'] }; }
+  if (res.status === 'plans') {   // a plans_only run (admin plans-run): only the floor plan pictures; the house, its model and result stay
+    await storePlans(env, id, form);
+    const orig = await env.TAHKV.get(`job/${id}/in/job.orig.json`);
+    if (orig) { await env.TAHKV.put(`job/${id}/in/job.json`, orig); await env.TAHKV.delete(`job/${id}/in/job.orig.json`); }
+    return json({ ok: true, plans: true });
+  }
   await env.TAHKV.put(`job/${id}/out/result.json`, resText);
   // a house found on the maker's website ("Or paste your website"): the finder names it (result.house)
   const named = clean(res.house, 120);
@@ -981,6 +987,22 @@ async function handleAdmin(request, env, ctx, parts, buildMime) {
   }
   if (what === 'requests') return json(await adminRequests(env, h));
   if (what === 'prospects') return json(await adminProspects(env, h));
+  if (what === 'plans-run' && request.method === 'POST') {   // floor plans for houses made before 28.12: plans_only jobs (no AI read, cost 0)
+    const b = await request.json().catch(() => ({}));
+    const ids = Array.isArray(b.ids) && b.ids.length ? b.ids.filter(x => ID_RE.test(String(x))).slice(0, 40)
+      : (await d.prepare("SELECT id FROM tah_jobs WHERE status='published' ORDER BY ts DESC LIMIT 40").all()).results.map(r => r.id);
+    const out = [];
+    for (const jid of ids) {
+      if (!b.force && await env.TAHKV.get(`job/${jid}/out/plans.json`)) { out.push({ id: jid, skip: 'has plans' }); continue; }
+      const [job, spec] = await Promise.all([env.TAHKV.get(`job/${jid}/in/job.json`, 'json'), env.TAHKV.get(`job/${jid}/out/spec.json`)]);
+      if (!job || !spec) { out.push({ id: jid, skip: 'no job or spec' }); continue; }
+      if (!(await env.TAHKV.get(`job/${jid}/in/job.orig.json`))) await env.TAHKV.put(`job/${jid}/in/job.orig.json`, JSON.stringify(job));
+      await env.TAHKV.put(`job/${jid}/in/plans-spec.json`, spec);
+      await env.TAHKV.put(`job/${jid}/in/job.json`, JSON.stringify({ ...job, plans_only: true, spec: 'plans-spec.json' }));
+      out.push({ id: jid, err: await dispatch(env, jid) || null });
+    }
+    return json({ ok: true, out });
+  }
   if (what === 'checks') {   // tryahouse.com/check: url, grade, e-mail, the house built from it (Eva 28.12)
     await siteTables(env);
     const { results } = await d.prepare("SELECT s.id, s.ts, s.site, s.email, s.status, s.grade, s.chk, s.best, s.house, s.lang, j.house hname, j.status hstatus FROM tah_scan s LEFT JOIN tah_jobs j ON j.id=s.house WHERE s.kind='check' ORDER BY s.ts DESC LIMIT 300").all();
