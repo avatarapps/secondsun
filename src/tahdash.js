@@ -211,6 +211,7 @@ async function houseRows(env, d, co, plan, had) {
     out.push({ id: r.id, house: r.house, maker: r.maker, area: area ? Math.round(area) : null, state, label, ts: r.ts,
       days: null,
       fix, thumb: !!(await env.TAHKV.get(`job/${r.id}/out/thumb.jpg`, 'stream').then(s => { if (s) s.cancel(); return s; })),
+      plans: (((await env.TAHKV.get(`job/${r.id}/out/plans.json`, 'json')) || []).length) || 0, planOff: !!(await env.TAHKV.get(`job/${r.id}/planoff`)),
       brand: res.brand || null, website: r.website || '', own: r.opts || null, web: r.fromweb === 1, prices: (() => { try { return r.prices ? JSON.parse(r.prices) : null; } catch { return null; } })() });
   }
   return out;
@@ -287,6 +288,13 @@ export async function handleDash(request, env, ctx, h, who, parts) {
       out.crm = await crmState(env, co);
     } catch (e) { console.error('tah dash props', e && e.message); }
     return json(out);
+  }
+  // "Show floor plan to buyers" per house (Eva 28.12), on unless switched off
+  if (what === 'plan-show' && request.method === 'POST') {
+    const row = await own(a); if (!row) return fail(404, 'not_found', 'No such house.');
+    const b = await body();
+    if (b.on === false) await env.TAHKV.put(`job/${row.id}/planoff`, '1'); else await env.TAHKV.delete(`job/${row.id}/planoff`);
+    return json({ ok: true, on: b.on !== false });
   }
   // offers (tahprop.js)
   if (/^prop/.test(what || '')) { const r = await dashProp(request, env, ctx, h, d, who, what, a, body, pricingOf, optsOf); if (r) return r; }

@@ -185,7 +185,7 @@ async function handleMaker(env, slug) {
     if (res.brand) brand = res.brand;
     maker = r.maker || maker;
     const usdz = res.model_usdz && await clipOn(env) ? `https://tryahouse.com/api/tah/model/${r.id}.usdz` : undefined;   // result.json says the USDZ came
-    houses.push({ id: r.id, house: r.house, slug: k, area: areaOf(res, r.gross), model: `/api/tah/model/${r.id}.glb`, usdz, opts: choicesFor(opts, r.opts), prices: pricesFor(r.prices, opts) });
+    houses.push({ id: r.id, house: r.house, slug: k, area: areaOf(res, r.gross), model: `/api/tah/model/${r.id}.glb`, usdz, opts: choicesFor(opts, r.opts), prices: pricesFor(r.prices, opts), plans: await plansOf(env, r.id) });
   }
   brand = brandWith(brand, opts);
   const o = opts && opts.own ? { own: opts.own } : undefined;   // the maker's own colours: one palette for all their houses
@@ -631,6 +631,7 @@ async function handleHouse(request, env, id) {
   if (row.prospect) out.prospect = true;
   if (status === 'ready' || status === 'live') {
     out.model = `/api/tah/model/${id}.glb`;
+    const pl = await plansOf(env, id); if (pl) out.plans = pl;
     if (res.model_usdz && await clipOn(env)) out.usdz = `https://tryahouse.com/api/tah/model/${id}.usdz`;
   }
   const opts = await optsOf(env, row.co);
@@ -790,6 +791,37 @@ async function handleStatus(env, id) {
   return json({ ok: true, maker: row.maker, house: row.house, status: ready ? 'ready' : 'working', model: ready ? `/api/tah/model/${id}.glb` : null });
 }
 
+// ---- floor plans for buyers (Eva 28.12): the maker's own plan sheets, as the pipeline read them ----
+// out/plans.json = [{ f: '1.png', label: 'ground'|'upper'|'basement'|null }]; KV job/<id>/planoff = '1' hides them (dashboard)
+async function storePlans(env, id, form) {
+  const pics = form.getAll('plans').filter(f => f && typeof f === 'object' && f.size).slice(0, 6);
+  if (!pics.length) return;
+  let info = []; try { const t = form.get('planinfo'); info = JSON.parse(typeof t === 'string' ? t : t ? await t.text() : '[]'); } catch {}
+  const by = Object.fromEntries((Array.isArray(info) ? info : []).map(x => [safeName(String(x.file || '')), x.label]));
+  const out = [];
+  for (const p of pics) {
+    const n = safeName(p.name); if (!/\.(png|jpe?g)$/i.test(n)) continue;
+    await env.TAHKV.put(`job/${id}/out/plans/${n}`, await p.arrayBuffer());
+    out.push({ f: n, label: ['ground', 'upper', 'basement'].includes(by[n]) ? by[n] : null });
+  }
+  await env.TAHKV.put(`job/${id}/out/plans.json`, JSON.stringify(out));
+}
+async function plansOf(env, id) {
+  if (await env.TAHKV.get(`job/${id}/planoff`)) return undefined;
+  const l = await env.TAHKV.get(`job/${id}/out/plans.json`, 'json');
+  return Array.isArray(l) && l.length ? l.map(x => ({ src: `/api/tah/plan/${id}/${x.f}`, label: x.label || null })) : undefined;
+}
+async function handlePlan(env, id, name, request) {
+  if (!ID_RE.test(id) || !/^[\w.-]+\.(png|jpe?g)$/i.test(name || '')) return new Response('Not found', { status: 404 });
+  const d = await db(env); await prospectCols(env);
+  const row = await d.prepare('SELECT status, pub, paid, okey, co, email, prospect FROM tah_jobs WHERE id=?').bind(id).first();
+  const open = row && row.status === 'published' && (row.paid || row.prospect || (await coPlan(d, row.co, row.email)) !== 'had');
+  if (!row || !(open || tokenOk(request, env) || ownerOk(row, new URL(request.url).searchParams.get('o')))) return new Response('Not found', { status: 404 });
+  if (await env.TAHKV.get(`job/${id}/planoff`)) return new Response('Not found', { status: 404 });
+  const v = await env.TAHKV.get(`job/${id}/out/plans/${name}`, 'arrayBuffer');
+  if (!v) return new Response('Not found', { status: 404 });
+  return new Response(v, { headers: { 'content-type': /\.png$/i.test(name) ? 'image/png' : 'image/jpeg', 'cache-control': 'public, max-age=300', 'x-robots-tag': 'noindex' } });
+}
 async function handleModel(env, name, request) {
   const usdz = /\.usdz$/.test(name), id = name.replace(/\.(glb|usdz)$/, '');
   if (!ID_RE.test(id)) return new Response('Not found', { status: 404 });
@@ -841,6 +873,7 @@ async function handleDone(request, env, ctx, id, buildMime) {
   const names = [];
   for (const p of pics.slice(0, 12)) { const n = safeName(p.name); names.push(n); await env.TAHKV.put(`job/${id}/out/checks/${n}`, await p.arrayBuffer()); }
   await env.TAHKV.put(`job/${id}/out/checks.json`, JSON.stringify(names));
+  await storePlans(env, id, form);
   const spec = form.get('spec');
   if (spec) await env.TAHKV.put(`job/${id}/out/spec.json`, typeof spec === 'string' ? spec : await spec.text());
   const log = form.get('log');
@@ -1049,6 +1082,7 @@ export async function handleTah(request, env, ctx, url, buildMime) {
       case 'upload': return await handleUpload(request, env, ctx, buildMime);
       case 'job': return await handleStatus(env, p[1] || '');
       case 'model': return await handleModel(env, p[1] || '', request);
+      case 'plan': return await handlePlan(env, p[1] || '', p[2] || '', request);
       case 'file': return await handleFile(request, env, p[1] || '', p.slice(2).join('/'));
       case 'done': return await handleDone(request, env, ctx, p[1] || '', buildMime);
       case 'admin': return await handleAdmin(request, env, ctx, p.slice(1), buildMime);
