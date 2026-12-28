@@ -805,6 +805,10 @@ async function handleStatus(env, id) {
 
 // ---- floor plans for buyers (Eva 28.12): the maker's own plan sheets, as the pipeline read them ----
 // out/plans.json = [{ f: '1.png', label: 'ground'|'upper'|'basement'|null }]; KV job/<id>/planoff = '1' hides them (dashboard)
+async function sha(v) {
+  const b = typeof v === 'string' ? new TextEncoder().encode(v) : v;
+  return [...new Uint8Array(await crypto.subtle.digest('SHA-256', b))].map(x => x.toString(16).padStart(2, '0')).join('').slice(0, 16);
+}
 async function storePlans(env, id, form) {
   const pics = form.getAll('plans').filter(f => f && typeof f === 'object' && f.size).slice(0, 6);
   if (!pics.length) return;
@@ -875,6 +879,8 @@ async function handleDone(request, env, ctx, id, buildMime) {
   let res; try { res = JSON.parse(resText); } catch { res = { status: 'review', reasons: ['Torustik ei andnud loetavat tulemust.'] }; }
   if (res.status === 'plans') {   // a plans_only run (admin plans-run): only the floor plan pictures; the house, its model and result stay
     await storePlans(env, id, form);
+    // not for buyers until Eva has looked at the pictures (admin Plans: approve / redo), Eva 28.12
+    await env.TAHKV.put(`job/${id}/planoff`, '1'); await env.TAHKV.put(`job/${id}/planreview`, '1');
     const orig = await env.TAHKV.get(`job/${id}/in/job.orig.json`);
     if (orig) { await env.TAHKV.put(`job/${id}/in/job.json`, orig); await env.TAHKV.delete(`job/${id}/in/job.orig.json`); }
     return json({ ok: true, plans: true });
@@ -987,21 +993,65 @@ async function handleAdmin(request, env, ctx, parts, buildMime) {
   }
   if (what === 'requests') return json(await adminRequests(env, h));
   if (what === 'prospects') return json(await adminProspects(env, h));
-  if (what === 'plans-run' && request.method === 'POST') {   // floor plans for houses made before 28.12: plans_only jobs (no AI read, cost 0)
+  // ---- floor plans for houses made before 28.12 (Eva 28.12): plans_only jobs, no AI read, cost 0 -------------------------
+  // plans-run {ids, pages?}: the original job.json is kept byte for byte (job.orig.json) and put back when the run answers;
+  // plans-state {ids}: hashes of job.json, result.json and the model, and the status, to show that nothing else changed;
+  // plans: the houses with pictures; plans-approve {id}: buyers see them; plan-img/<id>/<file>: the picture for the admin
+  if (what === 'plans-run' && request.method === 'POST') {
     const b = await request.json().catch(() => ({}));
     const ids = Array.isArray(b.ids) && b.ids.length ? b.ids.filter(x => ID_RE.test(String(x))).slice(0, 40)
       : (await d.prepare("SELECT id FROM tah_jobs WHERE status='published' ORDER BY ts DESC LIMIT 40").all()).results.map(r => r.id);
+    const pages = Array.isArray(b.pages) ? b.pages.map(Number).filter(n => Number.isInteger(n) && n > 0 && n < 500).slice(0, 6) : [];
     const out = [];
     for (const jid of ids) {
-      if (!b.force && await env.TAHKV.get(`job/${jid}/out/plans.json`)) { out.push({ id: jid, skip: 'has plans' }); continue; }
-      const [job, spec] = await Promise.all([env.TAHKV.get(`job/${jid}/in/job.json`, 'json'), env.TAHKV.get(`job/${jid}/out/spec.json`)]);
+      if (!b.force && !pages.length && await env.TAHKV.get(`job/${jid}/out/plans.json`)) { out.push({ id: jid, skip: 'has plans' }); continue; }
+      if (await env.TAHKV.get(`job/${jid}/in/job.orig.json`)) { out.push({ id: jid, skip: 'a run is going' }); continue; }
+      const [raw, spec] = await Promise.all([env.TAHKV.get(`job/${jid}/in/job.json`), env.TAHKV.get(`job/${jid}/out/spec.json`)]);
+      let job = null; try { job = JSON.parse(raw); } catch {}
       if (!job || !spec) { out.push({ id: jid, skip: 'no job or spec' }); continue; }
-      if (!(await env.TAHKV.get(`job/${jid}/in/job.orig.json`))) await env.TAHKV.put(`job/${jid}/in/job.orig.json`, JSON.stringify(job));
+      await env.TAHKV.put(`job/${jid}/in/job.orig.json`, raw);
       await env.TAHKV.put(`job/${jid}/in/plans-spec.json`, spec);
-      await env.TAHKV.put(`job/${jid}/in/job.json`, JSON.stringify({ ...job, plans_only: true, spec: 'plans-spec.json' }));
-      out.push({ id: jid, err: await dispatch(env, jid) || null });
+      await env.TAHKV.put(`job/${jid}/in/job.json`, JSON.stringify({ ...job, plans_only: true, spec: 'plans-spec.json', ...(pages.length ? { plan_pages: pages } : {}) }));
+      const err = await dispatch(env, jid);
+      if (err) { await env.TAHKV.put(`job/${jid}/in/job.json`, raw); await env.TAHKV.delete(`job/${jid}/in/job.orig.json`); }
+      out.push({ id: jid, jobSha: await sha(raw), err: err || null });
     }
     return json({ ok: true, out });
+  }
+  if (what === 'plans-state' && request.method === 'POST') {
+    const b = await request.json().catch(() => ({}));
+    const ids = (Array.isArray(b.ids) ? b.ids : []).filter(x => ID_RE.test(String(x))).slice(0, 40);
+    return json({ ok: true, out: await Promise.all(ids.map(async (jid) => {
+      const [job, res, model, row, run] = await Promise.all([env.TAHKV.get(`job/${jid}/in/job.json`), env.TAHKV.get(`job/${jid}/out/result.json`),
+        env.TAHKV.get(`job/${jid}/out/model.glb`, 'arrayBuffer'), d.prepare('SELECT status, updated FROM tah_jobs WHERE id=?').bind(jid).first(), env.TAHKV.get(`job/${jid}/in/job.orig.json`)]);
+      return { id: jid, running: !!run, status: row && row.status, updated: row && row.updated, jobSha: job && await sha(job), resultSha: res && await sha(res), modelSha: model && await sha(model),
+        plans: await env.TAHKV.get(`job/${jid}/out/plans.json`, 'json'), review: !!(await env.TAHKV.get(`job/${jid}/planreview`)), off: !!(await env.TAHKV.get(`job/${jid}/planoff`)) };
+    })) });
+  }
+  if (what === 'plans') {
+    const { results } = await d.prepare("SELECT id, house, maker, co, status FROM tah_jobs WHERE status='published' ORDER BY ts DESC LIMIT 300").all();
+    const out = [];
+    for (const r of results) {
+      const l = await env.TAHKV.get(`job/${r.id}/out/plans.json`, 'json');
+      const run = !!(await env.TAHKV.get(`job/${r.id}/in/job.orig.json`));
+      if (!(Array.isArray(l) && l.length) && !run) continue;
+      const spec = await env.TAHKV.get(`job/${r.id}/out/spec.json`, 'json');
+      out.push({ id: r.id, house: r.house, maker: r.maker, co: r.co, running: run, review: !!(await env.TAHKV.get(`job/${r.id}/planreview`)), off: !!(await env.TAHKV.get(`job/${r.id}/planoff`)),
+        pages: spec && Array.isArray(spec.pages) ? spec.pages : null, pics: (l || []).map(x => ({ src: `/api/tah/admin/plan-img/${r.id}/${x.f}`, label: x.label })) });
+    }
+    return json({ ok: true, plans: out });
+  }
+  if (what === 'plans-approve' && request.method === 'POST') {
+    const b = await request.json().catch(() => ({}));
+    if (!ID_RE.test(String(b.id || ''))) return fail(400, 'id', 'id');
+    await env.TAHKV.delete(`job/${b.id}/planreview`); await env.TAHKV.delete(`job/${b.id}/planoff`);
+    return json({ ok: true });
+  }
+  if (what === 'plan-img') {
+    const jid = id, f = rest[0];
+    const v = ID_RE.test(jid || '') && /^[\w.-]+\.(png|jpe?g)$/i.test(f || '') && await env.TAHKV.get(`job/${jid}/out/plans/${f}`, 'arrayBuffer');
+    if (!v) return new Response('Not found', { status: 404 });
+    return new Response(v, { headers: { 'content-type': /png$/i.test(f) ? 'image/png' : 'image/jpeg', 'cache-control': 'no-store' } });
   }
   if (what === 'checks') {   // tryahouse.com/check: url, grade, e-mail, the house built from it (Eva 28.12)
     await siteTables(env);

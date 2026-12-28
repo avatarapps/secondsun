@@ -211,7 +211,7 @@ async function houseRows(env, d, co, plan, had) {
     out.push({ id: r.id, house: r.house, maker: r.maker, area: area ? Math.round(area) : null, state, label, ts: r.ts,
       days: null,
       fix, thumb: !!(await env.TAHKV.get(`job/${r.id}/out/thumb.jpg`, 'stream').then(s => { if (s) s.cancel(); return s; })),
-      plans: (((await env.TAHKV.get(`job/${r.id}/out/plans.json`, 'json')) || []).length) || 0, planOff: !!(await env.TAHKV.get(`job/${r.id}/planoff`)),
+      plans: (((await env.TAHKV.get(`job/${r.id}/out/plans.json`, 'json')) || []).length) || 0, planOff: !!(await env.TAHKV.get(`job/${r.id}/planoff`)), planReview: !!(await env.TAHKV.get(`job/${r.id}/planreview`)),
       brand: res.brand || null, website: r.website || '', own: r.opts || null, web: r.fromweb === 1, prices: (() => { try { return r.prices ? JSON.parse(r.prices) : null; } catch { return null; } })() });
   }
   return out;
