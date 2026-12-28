@@ -814,11 +814,12 @@ async function storePlans(env, id, form) {
   if (!pics.length) return;
   let info = []; try { const t = form.get('planinfo'); info = JSON.parse(typeof t === 'string' ? t : t ? await t.text() : '[]'); } catch {}
   const by = Object.fromEntries((Array.isArray(info) ? info : []).map(x => [safeName(String(x.file || '')), x.label]));
+  const cut = Object.fromEntries((Array.isArray(info) ? info : []).map(x => [safeName(String(x.file || '')), x.cropped === true ? true : x.cropped === false ? false : null]));
   const out = [];
   for (const p of pics) {
     const n = safeName(p.name); if (!/\.(png|jpe?g)$/i.test(n)) continue;
     await env.TAHKV.put(`job/${id}/out/plans/${n}`, await p.arrayBuffer());
-    out.push({ f: n, label: ['ground', 'upper', 'basement'].includes(by[n]) ? by[n] : null });
+    out.push({ f: n, label: ['ground', 'upper', 'basement'].includes(by[n]) ? by[n] : null, cropped: cut[n] ?? null });
   }
   await env.TAHKV.put(`job/${id}/out/plans.json`, JSON.stringify(out));
 }
@@ -1037,7 +1038,7 @@ async function handleAdmin(request, env, ctx, parts, buildMime) {
       if (!(Array.isArray(l) && l.length) && !run) continue;
       const spec = await env.TAHKV.get(`job/${r.id}/out/spec.json`, 'json');
       out.push({ id: r.id, house: r.house, maker: r.maker, co: r.co, running: run, review: !!(await env.TAHKV.get(`job/${r.id}/planreview`)), off: !!(await env.TAHKV.get(`job/${r.id}/planoff`)),
-        pages: spec && Array.isArray(spec.pages) ? spec.pages : null, pics: (l || []).map(x => ({ src: `/api/tah/admin/plan-img/${r.id}/${x.f}`, label: x.label })) });
+        pages: spec && Array.isArray(spec.pages) ? spec.pages : null, pics: (l || []).map(x => ({ src: `/api/tah/admin/plan-img/${r.id}/${x.f}`, label: x.label, cropped: x.cropped ?? null })) });
     }
     return json({ ok: true, plans: out });
   }
