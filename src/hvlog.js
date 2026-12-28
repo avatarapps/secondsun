@@ -24,10 +24,10 @@ export const HV_CODES = {
   '28qs': 'Greencube',
 };
 // Client folders with their own demo: opening one already says who it is.
-const SITES = { demo: 'Üldine demo', soomemaja: 'Soome Maja', finnlog: 'Finnlog' };
+const SITES = { demo: 'Üldine demo', soomemaja: 'Soome Maja', finnlog: 'Finnlog', tryahouse: 'Try a House demo (tryahouse.com/demo)' };
 const SLUG_SITE = { i0k9g95har: 'soomemaja', v22afzyw8l: 'finnlog' };
 
-const EVENTS = new Set(['open', 'house', 'ar', 'inquiry', 'leave', 'ar_page']);
+const EVENTS = new Set(['open', 'house', 'ar', 'inquiry', 'leave', 'ar_page', 'design']);
 let ready = false;
 async function db(env) {
   if (!env.HVLOG) return null;
@@ -142,6 +142,11 @@ export function summaryText(list) {
 }
 
 // GET /api/hv-log?t=<token>&d=<days>: the same summary as text, for Claude and Eva.
+// the same text for the Try a House admin (Cloudflare Access), so Claude can read it without the token
+export async function logText(env, days) {
+  days = Math.min(90, Math.max(1, +days || 7));
+  return 'Homeview avamised, viimased ' + days + ' päeva (Tallinna aeg)\n\n' + summaryText(await visits(env, Date.now() - days * 86400000)) + '\n';
+}
 export async function handleLog(request, env, url) {
   if (!env.HV_LOG_TOKEN || url.searchParams.get('t') !== env.HV_LOG_TOKEN) return new Response('not found', { status: 404 });
   const days = Math.min(90, Math.max(1, +url.searchParams.get('d') || 7));

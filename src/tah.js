@@ -23,6 +23,7 @@ import { propTables, publicProp, afterInquiry, crmBroken } from './tahprop.js';
 import { crmCallback, handlePlot, crmInquiry, crmWon, crmState } from './tahlink.js';
 import { siteTables, uploadScan, scanDone, handleScan, weeklyRescan, adminSite, LANGS_OK } from './tahsite.js';
 import { coOf, handleDash, adminOverview, adminRequests, adminRequestDone, adminRequestImg, optsOf, brandWith, choicesFor, pricesFor, pricingOf, saveInquiry, seenOn, embedJs } from './tahdash.js';
+import { logText } from './hvlog.js';
 export { seenOn, embedJs };
 
 const json = (obj, status = 200) => new Response(JSON.stringify(obj), { status, headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' } });
@@ -936,6 +937,7 @@ async function handleAdmin(request, env, ctx, parts, buildMime) {
   if (what === 'requests') return json(await adminRequests(env, h));
   if (what === 'prospects') return json(await adminProspects(env, h));
   if (what === 'hv-client') return hvClient(env, id || '');
+  if (what === 'hv-log') return new Response(await logText(env, new URL(request.url).searchParams.get('days')), { headers: { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store' } });
   if (what === 'import-hv' && request.method === 'POST') return importHv(env, h, await request.json().catch(() => ({})));
   if (/^(site-|prospect-email)/.test(what || '')) { const r = await adminSite(request, env, ctx, siteKit(buildMime), what, id, markProspect, h); if (r) return r; }
   if (what === 'request-img') return adminRequestImg(env, id || '');
