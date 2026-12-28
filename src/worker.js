@@ -1,6 +1,6 @@
 // Second Sun — serves the static site, asks AI follow-up questions and e-mails inquiries (with attachments).
 import { EmailMessage } from 'cloudflare:email';
-import { handleEvent, handleLog, logArPage, evaCookie, dailyMail } from './hvlog.js';
+import { handleEvent, handleLog, logArPage, evaCookie } from './hvlog.js';
 import { handleTah, frameAncestors, tahDaily, seenOn, embedJs } from './tah.js';
 const TAH_CRON = '17 8 * * *';   // Try a House follow-ups, 10:17 in Tallinn (winter)
 
@@ -426,7 +426,7 @@ const CF_BEACON = `<script defer src="https://static.cloudflareinsights.com/beac
 export default {
   async scheduled(event, env, ctx) {
     if (event.cron === TAH_CRON) { ctx.waitUntil(tahDaily(env, buildMime).catch((err) => console.error('tah daily', err && err.message))); return; }
-    ctx.waitUntil(dailyMail(env, buildMime).catch((err) => console.error('hv daily', err && err.message)));
+    // the morning mail about demo opens is off (Eva 28.12: no such mails); Claude reads them from admin hv-log
   },
   async fetch(request, env, ctx) {
     const url = new URL(request.url);
